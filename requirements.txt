@@ -1,0 +1,14 @@
+# Python 3.9 + Windows（版本取自本机 python -m pip list 实测）
+PySide6-Essentials==6.10.3
+pycryptodome==3.14.1
+cryptography==39.0.1
+numpy==1.23.1
+opencv-python==4.5.1.48
+Pillow==10.4.0
+jieba==0.42.1
+zero-width-lib==1.0.1
+tenseal==0.3.14
+pqcrypto==1.0.0
+imageio-ffmpeg==0.5.1
+# 仅测试中与自带的 RS 实现逐字节对照，缺失时测试自动跳过
+reedsolo==2.0.13

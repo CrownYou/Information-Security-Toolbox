@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE
+.idea/
+
+# Generated keys and ciphertexts
+keys/
+CKKS_Vectors/
+Shamir_Shares/
+*.lwepub
+*.lwepk
+
+# Generated media
+media/
+
+# OS
+Thumbs.db
+.DS_Store
