@@ -72,6 +72,15 @@ class PageBase(QWidget):
             row.addWidget(widget, 1 if stretch else 0)
         return self.add_layout(row)
 
+    def add_columns(self, *widgets):
+        """等宽并排的若干栏，窄窗口下允许内容自行收缩。"""
+        row = QHBoxLayout()
+        row.setSpacing(SPACE["md"])
+        for widget in widgets:
+            widget.setMinimumWidth(0)
+            row.addWidget(widget, 1)
+        return self.add_layout(row)
+
     def add_widget(self, widget):
         self.body.insertWidget(self.body.count() - 1, widget)
         return widget

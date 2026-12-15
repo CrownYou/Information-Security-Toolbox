@@ -1630,6 +1630,40 @@ def test_lattice():
         check("LWE：.lwepk 读回的内容不含 A、b",
               "A" not in loaded_secret and "b" not in loaded_secret)
 
+        locked_path = os.path.join(root, "locked.lwepk")
+        saved_locked = lattice.save_secret(locked_path, params, keys, password="口令-42")
+        with open(saved_locked, "rb") as stream:
+            locked_raw = stream.read()
+        check("LWE：带口令私钥使用 Encrypted: 头与固定 CBC 格式",
+              locked_raw.startswith(b"-----BEGIN LWE PRIVATE KEY-----\nEncrypted:"),
+              locked_raw[:48])
+        check("LWE：带口令私钥文件里搜不到 s 的字节",
+              keys["s"].astype(np.int32).tobytes() not in locked_raw)
+        locked_params, locked_keys = lattice.load_secret(saved_locked, password="口令-42")
+        check("LWE：带口令私钥输入正确口令后读回参数与 s",
+              locked_params == params and np.array_equal(locked_keys["s"], keys["s"]))
+        for label, password in (("缺少口令", ""), ("错误口令", "口令-41")):
+            raised = False
+            try:
+                lattice.load_secret(saved_locked, password=password)
+            except ValueError:
+                raised = True
+            check("LWE：带口令私钥%s时明确报错" % label, raised)
+        raised = False
+        try:
+            lattice.save_secret(os.path.join(root, "blank.lwepk"), params, keys,
+                                password="   ")
+        except ValueError:
+            raised = True
+        check("LWE：只含空白的私钥口令被拒绝", raised)
+        lattice.check_password_pair("口令-42", "口令-42")
+        raised = False
+        try:
+            lattice.check_password_pair("口令-42", "口令-41")
+        except ValueError:
+            raised = True
+        check("LWE：两次输入的新口令不一致时明确报错", raised)
+
         raised = False
         try:
             lattice.load_secret(saved_public)

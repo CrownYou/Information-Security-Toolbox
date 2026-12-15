@@ -3,7 +3,8 @@
 import time
 
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QWidget,
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QSpinBox,
+    QWidget,
 )
 
 from app.core import lattice
@@ -11,9 +12,16 @@ from app.pages.base import PageBase
 from app.tasks import run_async
 from app.theme import C, SPACE
 from app.widgets import (
-    Card, PathField, TextArea, copy_with_toast, form_grid, hint, make_button,
+    Card, PathField, TextArea, copy_with_toast, form_grid, form_row, hint, make_button,
     muted, show_toast,
 )
+
+
+def _password_edit(placeholder):
+    edit = QLineEdit()
+    edit.setEchoMode(QLineEdit.EchoMode.Password)
+    edit.setPlaceholderText(placeholder)
+    return edit
 
 
 def _format_vector(values, count):
@@ -162,6 +170,11 @@ class LweKeyPage(PageBase):
         self.secret_field.set_path(lattice.default_secret_path())
         save_card.add(self.secret_field)
 
+        self.secret_password = _password_edit("可留空表示不加密")
+        self.secret_password_confirm = _password_edit("再次输入私钥口令")
+        save_card.add(form_row("私钥口令", self.secret_password))
+        save_card.add(form_row("确认私钥口令", self.secret_password_confirm))
+
         save_row = QHBoxLayout()
         save_row.setSpacing(SPACE["sm"])
         save_row.addWidget(make_button("保存公钥", "primary", self._save_public))
@@ -177,9 +190,10 @@ class LweKeyPage(PageBase):
         self.sec_message = QLabel("")
         self.sec_message.setWordWrap(True)
         save_card.add(self.sec_message)
-        save_card.add(hint("两个文件是 npz 容器，内容严格分开：.lwepub 只有 params、sigma、A、b，"
+        save_card.add(hint("两个文件内容严格分开：.lwepub 只有 params、sigma、A、b，"
                            ".lwepk 只有 params、sigma、s。公钥文件里绝对没有 s，可以放心发给别人；"
-                           "私钥文件是敏感内容。同名文件会被覆盖。"))
+                           "私钥文件是敏感内容。给私钥设置口令时，.lwepk 改用 Encrypted: "
+                           "文本容器保存，载入时需要输入同一口令。同名文件会被覆盖。"))
 
         self.n_value.valueChanged.connect(self._sync_m)
         self.sigma_value.valueChanged.connect(self._sync_sigma)
@@ -298,12 +312,15 @@ class LweKeyPage(PageBase):
         if not path:
             self._say(self.sec_message, "保存失败：请先填写私钥保存位置", C.danger)
             return
+        password = self.secret_password.text()
         try:
-            target = lattice.save_secret(path, self.params, self.keys)
+            lattice.check_password_pair(password, self.secret_password_confirm.text())
+            target = lattice.save_secret(path, self.params, self.keys, password=password)
         except (OSError, ValueError) as exc:
             self._say(self.sec_message, "保存失败：%s" % exc, C.danger)
             return
         self.secret_field.set_path(target)
-        self._say(self.sec_message, "私钥已保存到 %s；这是敏感内容，别发给别人"
-                  % target, C.warning)
+        state = "已用口令加密" if password else "未设置口令"
+        self._say(self.sec_message, "私钥已保存到 %s（%s）；这是敏感内容，别发给别人"
+                  % (target, state), C.warning)
         show_toast(self, "私钥已保存")

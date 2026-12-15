@@ -28,8 +28,13 @@ from app.pages import ecc_sign as ecc_sign_page
 from app.pages import rsa_sign as rsa_sign_page
 from app.pages import tss_sign as tss_sign_page
 from app.pages.about import AboutPage, SettingsPage
+from app.pages.aes_file import AesFilePage
 from app.pages.aes_word import AesWordPage
+from app.pages.ckks_key import CkksPwdPage
+from app.pages.ecc_file import EccFilePage
+from app.pages.ecc_key import EccPwdPage
 from app.pages.ecc_sign import EccSignPage
+from app.pages.ecc_word import EccWordPage
 from app.pages.hash_word import HashWordPage
 from app.pages.help import TOPICS
 from app.pages.help_index import HelpIndexPage
@@ -38,7 +43,11 @@ from app.pages.lwe_file import LweFilePage
 from app.pages.lwe_key import LweKeyPage
 from app.pages.lwe_text import LweTextPage
 from app.pages.mlkem import MlKemPage, PQC_AVAILABLE
+from app.pages.rsa_file import RsaFilePage
+from app.pages.rsa_pwd import RsaPwdPage
 from app.pages.rsa_sign import RsaSignPage
+from app.pages.rsa_word import RsaWordPage
+from app.pages.stego_zip import StegoZipPage
 from app.pages.tss_key import TssKeyPage
 from app.pages.tss_sign import TssSignPage
 from app.pages.tss_text import TssTextPage
@@ -96,6 +105,12 @@ def is_blank(image):
             if len(colors) >= 4:
                 return False
     return True
+
+
+def card_of(widget):
+    while widget is not None and not isinstance(widget, widgets.Card):
+        widget = widget.parentWidget()
+    return widget
 
 
 def _near(color, target, tolerance):
@@ -475,6 +490,34 @@ def main():
           "已保存" in lwe_key.pub_message.text(), lwe_key.pub_message.text())
     check("LWE 密钥页保存私钥后提示这是敏感内容",
           "敏感" in lwe_key.sec_message.text(), lwe_key.sec_message.text())
+    locked_path = os.path.join(key_dir, "lwe-smoke-%d-locked.lwepk" % stamp)
+    lwe_key.secret_field.set_path(locked_path)
+    lwe_key.secret_password.setText("LWE-口令")
+    lwe_key.secret_password_confirm.setText("LWE-口令-错")
+    lwe_key._save_secret()
+    check("LWE 密钥页两次私钥口令不一致时拒绝保存",
+          "不一致" in lwe_key.sec_message.text() and not os.path.exists(locked_path),
+          lwe_key.sec_message.text())
+    lwe_key.secret_password_confirm.setText("LWE-口令")
+    lwe_key._save_secret()
+    with open(locked_path, "rb") as stream:
+        locked_raw = stream.read()
+    check("LWE 密钥页带口令保存使用 Encrypted: 头",
+          os.path.isfile(locked_path)
+          and locked_raw.startswith(b"-----BEGIN LWE PRIVATE KEY-----\nEncrypted:"),
+          locked_raw[:48])
+    locked_params, locked_secret = lattice.load_secret(locked_path, password="LWE-口令")
+    check("LWE 密钥页带口令保存后用正确口令读回",
+          locked_params == lwe_key.params and np.array_equal(locked_secret["s"], lwe_key.keys["s"]))
+    lwe_key.secret_field.set_path(sec_path)
+    lwe_key.secret_password.clear()
+    lwe_key.secret_password_confirm.clear()
+    lwe_key.scroll.verticalScrollBar().setValue(lwe_key.scroll.verticalScrollBar().maximum())
+    process(app)
+    path, painted = grab(app, lwe_key, "45b-lwe-key-password")
+    check("LWE 密钥页私钥口令输入区截图非空白", painted, path)
+    lwe_key.scroll.verticalScrollBar().setValue(0)
+    process(app)
     saved_params, saved_public = lattice.load_public(pub_path)
     saved_secret_params, saved_secret = lattice.load_secret(sec_path)
     check("LWE 密钥文件能读回同一组公钥与私钥",
@@ -614,6 +657,51 @@ def main():
           "平均余量" in lwe_text.decrypt_stats.text(), lwe_text.decrypt_stats.text())
     path, painted = grab(app, lwe_text, "47-lwe-text-noise")
     check("LWE 噪声演示截图非空白", painted, path)
+
+    lwe_text.pub_field.set_path(legacy_path)
+    process(app)
+    lwe_text.pub_field.set_path(pub_path)
+    process(app)
+    check("LWE 文字页公钥路径变化后自动载入",
+          lwe_text.public is not None
+          and np.array_equal(lwe_text.public["A"], lwe_key.keys["A"])
+          and lwe_text._public_dirty is False,
+          lwe_text.encrypt_message.text())
+    lwe_text.sec_password.setText("错误口令")
+    lwe_text.sec_field.set_path(locked_path)
+    process(app)
+    check("LWE 文字页带口令私钥口令错误时页内提示",
+          "口令错误" in lwe_text.decrypt_message.text()
+          and lwe_text.secret is None,
+          (lwe_text.decrypt_message.text(), lwe_text.secret is None))
+    lwe_text.sec_password.setText("LWE-口令")
+    process(app)
+    check("LWE 文字页输入正确口令后自动载入私钥",
+          lwe_text.secret is not None
+          and np.array_equal(lwe_text.secret, lwe_key.keys["s"])
+          and lwe_text._secret_dirty is False,
+          lwe_text.decrypt_message.text())
+    path, painted = grab(app, lwe_text, "67-lwe-text-password")
+    check("LWE 文字页私钥口令截图非空白", painted, path)
+    lwe_text.public = None
+    lwe_text._public_dirty = True
+    lwe_text.plain.clear()
+    lwe_text._encrypt()
+    process(app)
+    check("LWE 文字页点击加密前补载入公钥",
+          lwe_text.public is not None
+          and "请先输入要加密的文字" in lwe_text.encrypt_message.text(),
+          lwe_text.encrypt_message.text())
+    lwe_text.secret = None
+    lwe_text._secret_dirty = True
+    lwe_text.cipher_in.clear()
+    lwe_text._decrypt()
+    process(app)
+    check("LWE 文字页点击解密前补载入带口令私钥",
+          lwe_text.secret is not None
+          and np.array_equal(lwe_text.secret, lwe_key.keys["s"])
+          and "请先粘贴要解密的密文" in lwe_text.decrypt_message.text(),
+          lwe_text.decrypt_message.text())
     lwe_text.close()
 
     # LWE 文件页：临时密钥、单文件往返、文件夹只处理第一层、密文头
@@ -694,8 +782,20 @@ def main():
         check("LWE 文件页文件夹解密内容一致", stream.read() == b"two" * 100)
 
     lwe_file.pub_field.set_path(pub_path)
+    process(app)
+    check("LWE 文件页公钥路径变化后自动载入",
+          lwe_file.public is not None
+          and np.array_equal(lwe_file.public["A"], lwe_key.keys["A"])
+          and lwe_file._public_dirty is False,
+          lwe_file.key_status.text())
     lwe_file._load_public()
     lwe_file.sec_field.set_path(sec_path)
+    process(app)
+    check("LWE 文件页私钥路径变化后自动载入",
+          lwe_file.secret is not None
+          and np.array_equal(lwe_file.secret, lwe_key.keys["s"])
+          and lwe_file._secret_dirty is False,
+          lwe_file.key_status.text())
     lwe_file._load_secret()
     process(app)
     check("LWE 文件页分别载入 .lwepub 与 .lwepk",
@@ -735,6 +835,41 @@ def main():
     process(app)
     check("LWE 文件页只有私钥时加密被拒绝并提示加密只需要公钥",
           "加密只需要公钥" in lwe_file.enc_status.text(), lwe_file.enc_status.text())
+
+    lwe_file.sec_password.setText("错误口令")
+    lwe_file.sec_field.set_path(locked_path)
+    process(app)
+    check("LWE 文件页带口令私钥口令错误时页内提示",
+          "口令错误" in lwe_file.key_status.text() and lwe_file._secret_dirty,
+          lwe_file.key_status.text())
+    lwe_file.sec_password.setText("LWE-口令")
+    process(app)
+    check("LWE 文件页输入正确口令后自动载入私钥",
+          lwe_file.secret is not None
+          and np.array_equal(lwe_file.secret, lwe_key.keys["s"])
+          and lwe_file._secret_dirty is False,
+          lwe_file.key_status.text())
+    path, painted = grab(app, lwe_file, "69-lwe-file-password")
+    check("LWE 文件页私钥口令截图非空白", painted, path)
+    lwe_file.public = None
+    lwe_file._public_dirty = True
+    lwe_file.enc_target.clear()
+    lwe_file._encrypt()
+    process(app)
+    check("LWE 文件页点击加密前补载入公钥",
+          lwe_file.public is not None
+          and "请先选择要加密的文件或文件夹" in lwe_file.enc_status.text(),
+          lwe_file.enc_status.text())
+    lwe_file.secret = None
+    lwe_file._secret_dirty = True
+    lwe_file.dec_target.clear()
+    lwe_file._decrypt()
+    process(app)
+    check("LWE 文件页点击解密前补载入带口令私钥",
+          lwe_file.secret is not None
+          and np.array_equal(lwe_file.secret, lwe_key.keys["s"])
+          and "请先选择要解密的文件或文件夹" in lwe_file.dec_status.text(),
+          lwe_file.dec_status.text())
     lwe_file.close()
 
     # 二维格问题演示：滑块、点击设点、约减、Babai 与邻域最近
@@ -1257,6 +1392,85 @@ def main():
     check("清空搜索后主题全部恢复", len(index.visible_topics()) == len(TOPICS),
           len(index.visible_topics()))
     index.close()
+
+    # 文件加解密与隐写页：上参数、下左右等宽两栏，窄窗口不漏出横向滚动条
+    layout_pages = (
+        ("AES 文件页", "aes-file", AesFilePage(), "encrypt_button", "decrypt_button"),
+        ("RSA 文件页", "rsa-file", RsaFilePage(), "encrypt_button", "decrypt_button"),
+        ("ECC 文件页", "ecc-file", EccFilePage(), "encrypt_button", "decrypt_button"),
+        ("zip 隐写页", "stego-zip", StegoZipPage(), "hide_button", "extract_button"),
+    )
+    for name, key, page, left_name, right_name in layout_pages:
+        page.move(-4200, 0)
+        page.resize(1220, 900)
+        page.show()
+        process(app, 3)
+        left_card = card_of(getattr(page, left_name))
+        right_card = card_of(getattr(page, right_name))
+        path, painted = grab(app, page, "60-%s-columns" % key)
+        check("%s左右布局截图非空白" % name, painted, path)
+        for width in (1220, 1000, 900):
+            page.resize(width, 900)
+            process(app, 3)
+            left_pos = left_card.mapTo(page, QPoint(0, 0))
+            right_pos = right_card.mapTo(page, QPoint(0, 0))
+            bar = page.scroll.horizontalScrollBar()
+            check("%s %d 宽时左右等宽并排且没有横向滚动" % (name, width),
+                  abs(left_pos.y() - right_pos.y()) <= 1
+                  and abs(left_card.width() - right_card.width()) <= 2
+                  and left_pos.x() < right_pos.x()
+                  and bar.maximum() == 0 and not bar.isVisible(),
+                  (left_pos, right_pos, left_card.width(), right_card.width(),
+                   bar.maximum(), bar.isVisible()))
+        page.close()
+
+    # 私钥设置口令页：确认新口令、两次不一致不执行、去除不检查确认
+    for name, key, page in (
+            ("RSA", "rsa", RsaPwdPage()),
+            ("ECC", "ecc", EccPwdPage()),
+            ("CKKS", "ckks", CkksPwdPage())):
+        page.move(-4200, 0)
+        page.resize(1000, 760)
+        page.show()
+        process(app, 3)
+        check("%s 口令页有确认新口令输入框" % name,
+              hasattr(page, "confirm_new_password")
+              and page.confirm_new_password.placeholderText() == "再次输入新口令")
+        page.new_password.setText("新口令甲")
+        page.confirm_new_password.setText("新口令乙")
+        page._add()
+        check("%s 添加口令两次输入不一致时报错且不执行" % name,
+              "不一致" in page.message.text() and page.key == b"",
+              page.message.text())
+        page._change()
+        check("%s 修改口令两次输入不一致时报错" % name,
+              "不一致" in page.message.text(), page.message.text())
+        page._remove()
+        check("%s 去除口令不检查确认新口令" % name,
+              "不一致" not in page.message.text(), page.message.text())
+        page.confirm_new_password.setText("新口令甲")
+        page._add()
+        check("%s 两次新口令一致时不再报不一致" % name,
+              "不一致" not in page.message.text(), page.message.text())
+        path, painted = grab(app, page, "62-%s-pwd-confirm" % key)
+        check("%s 口令页确认框截图非空白" % name, painted, path)
+        page.close()
+
+    # RSA/ECC 文字页：密文编码与私钥口令同行
+    for name, key, page in (("RSA", "rsa", RsaWordPage()), ("ECC", "ecc", EccWordPage())):
+        page.move(-4200, 0)
+        page.resize(1100, 800)
+        page.show()
+        process(app, 3)
+        password_pos = page.password.mapTo(page, QPoint(0, 0))
+        encoding_pos = page.encoding.mapTo(page, QPoint(0, 0))
+        check("%s 文字页密文编码与私钥口令同一行两列" % name,
+              abs(password_pos.y() - encoding_pos.y()) <= 1
+              and password_pos.x() < encoding_pos.x(),
+              (password_pos, encoding_pos))
+        path, painted = grab(app, page, "63-%s-word-encoding-row" % key)
+        check("%s 文字页密文编码行截图非空白" % name, painted, path)
+        page.close()
 
     # 登录窗口
     dialog = LoginDialog()

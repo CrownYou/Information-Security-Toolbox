@@ -8,7 +8,7 @@ from app.core import stego
 from app.pages.base import PageBase
 from app.tasks import run_async
 from app.theme import C, SPACE
-from app.widgets import ImagePreview, PathField, hint, make_button
+from app.widgets import Card, ImagePreview, PathField, hint, make_button
 
 IMAGE_FILTER = "图片 (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff);;所有文件 (*.*)"
 ZIP_FILTER = "ZIP 压缩包 (*.zip);;所有文件 (*.*)"
@@ -28,7 +28,7 @@ class StegoZipPage(PageBase):
             "图片隐藏 zip 压缩包",
             "把 zip 的字节原样接在图片后面。文件仍然能当图片打开，改后缀或直接解压就能拿到压缩包。")
 
-        hide_card = self.add_card("① 把 zip 藏进图片")
+        hide_card = Card("① 把 zip 藏进图片")
         self.image = PathField("载体图片", file_filter=IMAGE_FILTER)
         self.zip = PathField("要隐藏的 zip 压缩包", file_filter=ZIP_FILTER)
         self.out_dir = PathField("输出目录（留空保存到图片所在文件夹）", folder=True)
@@ -55,7 +55,7 @@ class StegoZipPage(PageBase):
         hide_card.add(self.hide_message)
         hide_card.add(hint("输出文件名：<原图名>_WithSecret.<原后缀>。图片和压缩包越大，写入越慢。"))
 
-        read_card = self.add_card("② 从图片里提取 zip")
+        read_card = Card("② 从图片里提取 zip")
         self.hidden = PathField("带隐藏 zip 的图片", file_filter=IMAGE_FILTER)
         self.extract_dir = PathField("输出目录（留空保存到图片所在文件夹）", folder=True)
         read_card.add(self.hidden)
@@ -76,6 +76,9 @@ class StegoZipPage(PageBase):
         self.extract_message.setStyleSheet("color: %s;" % C.text_muted)
         read_card.add(self.extract_message)
         read_card.add(hint("提取按 zip 的中央目录偏移反推起点，得到的是原始压缩包字节。"))
+        hide_card.body.addStretch(1)
+        read_card.body.addStretch(1)
+        self.add_columns(hide_card, read_card)
 
         self.image.edit.textChanged.connect(self._show_source)
         self.hidden.edit.textChanged.connect(self._check_hidden)

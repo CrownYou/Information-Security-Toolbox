@@ -80,10 +80,15 @@ class EccWordPage(PageBase):
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.password.setPlaceholderText("私钥没有使用密码时留空")
-        settings.add(_labeled_row("私钥口令", self.password))
         self.encoding = QComboBox()
         self.encoding.addItems(["Base64", "emoji"])
-        settings.add(_labeled_row("密文编码", self.encoding))
+        password_row = QHBoxLayout()
+        password_row.setSpacing(SPACE["md"])
+        password_row.addWidget(_labeled_row("私钥口令", self.password), 1)
+        password_row.addWidget(_labeled_row("密文编码", self.encoding), 1)
+        password_holder = QWidget()
+        password_holder.setLayout(password_row)
+        settings.add(password_holder)
         settings.add(hint("加密和解密都要同时选对方的公钥和自己的私钥；会话密钥是 ECDH 协商出来的，"
                           "不会写进密文。emoji 编码要和加密时选的一致。"))
         settings.add(hint("对方公钥和私钥的曲线必须一致（当前只有 SECP256K1）；私钥本体自带的 1234 "

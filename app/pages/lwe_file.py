@@ -6,11 +6,11 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QProgressBar, QWidget,
+    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QWidget,
 )
 
 from app.core import lattice
-from app.pages.aes_file import TargetPicker, page_qss
+from app.pages.aes_file import TargetPicker, labeled_row, page_qss
 from app.pages.base import PageBase
 from app.tasks import run_async
 from app.theme import C, SPACE
@@ -162,6 +162,8 @@ class LweFilePage(PageBase):
         self.public = None
         self.secret = None
         self._busy = False
+        self._public_dirty = False
+        self._secret_dirty = False
 
         key_card = self.add_card("① 密钥")
         self.pub_field = PathField("公钥文件（.lwepub）", file_filter=PUBLIC_FILTER)
@@ -182,6 +184,10 @@ class LweFilePage(PageBase):
         self.sec_field = PathField("私钥文件（.lwepk）", file_filter=SECRET_FILTER)
         self.sec_field.set_path(lattice.default_secret_path())
         key_card.add(self.sec_field)
+        self.sec_password = QLineEdit()
+        self.sec_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.sec_password.setPlaceholderText("私钥带口令时填写")
+        key_card.add(labeled_row("私钥口令", self.sec_password))
 
         sec_row = QHBoxLayout()
         sec_row.setSpacing(SPACE["sm"])
@@ -260,6 +266,9 @@ class LweFilePage(PageBase):
                           "（方案、版本、n/m/q/sigma、分块大小、原始字节数、nonce）、"
                           "KEM 密文、若干分块（长度 + 密文 + 16 字节 tag）。"))
 
+        self.pub_field.edit.textChanged.connect(self._public_path_changed)
+        self.sec_field.edit.textChanged.connect(self._secret_path_changed)
+        self.sec_password.textChanged.connect(self._secret_password_changed)
         self.encrypt_progress.connect(self._on_encrypt_progress)
         self.decrypt_progress.connect(self._on_decrypt_progress)
 
@@ -309,41 +318,69 @@ class LweFilePage(PageBase):
             target = self.encrypt_button if action == "加密" else self.decrypt_button
             target.setText(action + "中…")
 
+    def _public_path_changed(self, *_):
+        if not self.pub_field.path():
+            self._public_dirty = False
+            return
+        self._public_dirty = True
+        self._load_public()
+
+    def _secret_path_changed(self, *_):
+        if not self.sec_field.path():
+            self._secret_dirty = False
+            return
+        self._secret_dirty = True
+        self._load_secret()
+
+    def _secret_password_changed(self, *_):
+        if not self.sec_field.path():
+            return
+        self._secret_dirty = True
+        self._load_secret()
+
     def _load_public(self):
         path = self.pub_field.path()
+        error = ""
         if not path:
-            self._say(self.key_status, "请先填写公钥文件（.lwepub）的位置", C.danger)
-            return
-        if path.lower().endswith(lattice.SECRET_EXT):
-            self._say(self.key_status,
-                      "加密只需要公钥：这是私钥文件（.lwepk），请选择 .lwepub", C.danger)
-            return
-        try:
-            params, keys = lattice.load_public(path)
-        except (OSError, ValueError) as exc:
-            self._say(self.key_status, "载入失败：%s" % exc, C.danger)
-            return
+            error = "请先填写公钥文件（.lwepub）的位置"
+        elif path.lower().endswith(lattice.SECRET_EXT):
+            error = "加密只需要公钥：这是私钥文件（.lwepk），请选择 .lwepub"
+        else:
+            try:
+                params, keys = lattice.load_public(path)
+            except (OSError, ValueError) as exc:
+                error = "载入失败：%s" % exc
+        if error:
+            self.public = None
+            self._say(self.key_status, error, C.danger)
+            return False
         self._apply_public(params, keys, "来自 " + path)
+        self._public_dirty = False
         if keys.get("legacy"):
             self._say(self.key_status,
                       "已载入旧格式 .lwekey，私钥 s 已丢弃，只保留 A、b；"
                       "这是旧格式，建议重新导出为 .lwepub。", C.warning)
+        return True
 
     def _load_secret(self):
         path = self.sec_field.path()
+        error = ""
         if not path:
-            self._say(self.key_status, "请先填写私钥文件（.lwepk）的位置", C.danger)
-            return
-        if path.lower().endswith(lattice.PUBLIC_EXT):
-            self._say(self.key_status,
-                      "解密需要私钥：这是公钥文件（.lwepub），请选择 .lwepk", C.danger)
-            return
-        try:
-            params, keys = lattice.load_secret(path)
-        except (OSError, ValueError) as exc:
-            self._say(self.key_status, "载入失败：%s" % exc, C.danger)
-            return
+            error = "请先填写私钥文件（.lwepk）的位置"
+        elif path.lower().endswith(lattice.PUBLIC_EXT):
+            error = "解密需要私钥：这是公钥文件（.lwepub），请选择 .lwepk"
+        else:
+            try:
+                params, keys = lattice.load_secret(path, password=self.sec_password.text())
+            except (OSError, ValueError) as exc:
+                error = "载入失败：%s" % exc
+        if error:
+            self.secret = None
+            self._say(self.key_status, error, C.danger)
+            return False
         self._apply_secret(params, keys, "来自 " + path)
+        self._secret_dirty = False
+        return True
 
     def _temp_keypair(self):
         if self._busy:
@@ -374,6 +411,9 @@ class LweFilePage(PageBase):
     def _encrypt(self):
         if self._busy:
             return
+        if self._public_dirty and self.pub_field.path():
+            if not self._load_public():
+                return
         if self.params is None or self.public is None:
             if self.secret is not None:
                 self._say(self.enc_status,
@@ -405,6 +445,9 @@ class LweFilePage(PageBase):
     def _decrypt(self):
         if self._busy:
             return
+        if self._secret_dirty and self.sec_field.path():
+            if not self._load_secret():
+                return
         if self.secret is None:
             if self.public is not None:
                 self._say(self.dec_status,

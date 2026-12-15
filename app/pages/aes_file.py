@@ -11,7 +11,7 @@ from app.pages.aes_common import KeySource
 from app.pages.base import PageBase
 from app.tasks import run_async
 from app.theme import C, R, SPACE
-from app.widgets import PathField, TextArea, hint, make_button
+from app.widgets import Card, PathField, TextArea, hint, make_button
 
 
 def page_qss():
@@ -127,7 +127,7 @@ class AesFilePage(PageBase):
                         "MD5(\"default\")。密钥文件里的字节直接当密钥，长度必须是 16 或 32 字节；"
                         "手动密钥可填 64 位十六进制、Base64，或 16 / 32 字节文本。"))
 
-        encrypt_card = self.add_card("加密文件（夹）")
+        encrypt_card = Card("加密文件（夹）")
         self.enc_target = TargetPicker("待加密")
         encrypt_card.add(self.enc_target)
 
@@ -165,7 +165,7 @@ class AesFilePage(PageBase):
         encrypt_card.add(hint("输出位置：单个文件存到同目录的 <原名>_AES_Encrypted.<后缀>；文件夹只取第一层文件，"
                               "存到该文件夹下新建的 AES_Encrypted 里，子文件夹不会递归处理。"))
 
-        decrypt_card = self.add_card("解密文件（夹）")
+        decrypt_card = Card("解密文件（夹）")
         self.dec_target = TargetPicker("待解密")
         decrypt_card.add(self.dec_target)
         self.delete_cipher = QCheckBox("解密完成后删除密文文件")
@@ -188,6 +188,9 @@ class AesFilePage(PageBase):
         decrypt_card.add(self.dec_status)
         decrypt_card.add(hint("输出位置：单个文件存到同目录的 <原名>_AES_Decrypted.<后缀>；文件夹只取第一层文件，"
                               "存到该文件夹下新建的 AES_Decrypted 里。"))
+        encrypt_card.body.addStretch(1)
+        decrypt_card.body.addStretch(1)
+        self.add_columns(encrypt_card, decrypt_card)
 
         log_card = self.add_card("结果日志")
         self.log = TextArea(150, read_only=True)

@@ -57,7 +57,7 @@ class EccFilePage(PageBase):
         keys.add(hint("加密和解密都填同一组「对方公钥 + 自己私钥」：对方是你的收信人时，"
                       "用他的公钥配你的私钥；解密时反过来。会话密钥由 ECDH 协商，不随文件保存。"))
 
-        encrypt_card = self.add_card("加密文件（夹）")
+        encrypt_card = Card("加密文件（夹）")
         self.enc_target = TargetPicker("待加密")
         encrypt_card.add(self.enc_target)
 
@@ -97,7 +97,7 @@ class EccFilePage(PageBase):
                               "文件夹只取第一层文件，存到该文件夹下新建的 ECC_Encrypted 里，"
                               "子文件夹不会递归处理。"))
 
-        decrypt_card = self.add_card("解密文件（夹）")
+        decrypt_card = Card("解密文件（夹）")
         self.dec_target = TargetPicker("待解密")
         decrypt_card.add(self.dec_target)
 
@@ -121,6 +121,9 @@ class EccFilePage(PageBase):
         decrypt_card.add(self.dec_status)
         decrypt_card.add(hint("输出位置：单个文件存到同目录的 <原名>_ECC_Decrypted.<后缀>；"
                               "文件夹只取第一层文件，存到该文件夹下新建的 ECC_Decrypted 里。"))
+        encrypt_card.body.addStretch(1)
+        decrypt_card.body.addStretch(1)
+        self.add_columns(encrypt_card, decrypt_card)
 
         log_card = self.add_card("结果日志")
         self.log = TextArea(150, read_only=True)

@@ -66,7 +66,6 @@ class RsaWordPage(PageBase):
 
         self.encoding = QComboBox()
         self.encoding.addItems(["Base64", "emoji"])
-        settings.add(_labeled_row("密文编码", self.encoding))
 
         self.public_field = PathField("公钥文件（加密用）",
                                       file_filter="RSA 公钥 (*.pem);;所有文件 (*.*)")
@@ -78,7 +77,13 @@ class RsaWordPage(PageBase):
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.password.setPlaceholderText("私钥没有口令时留空")
-        settings.add(_labeled_row("私钥口令", self.password))
+        password_row = QHBoxLayout()
+        password_row.setSpacing(SPACE["md"])
+        password_row.addWidget(_labeled_row("私钥口令", self.password), 1)
+        password_row.addWidget(_labeled_row("密文编码", self.encoding), 1)
+        password_holder = QWidget()
+        password_holder.setLayout(password_row)
+        settings.add(password_holder)
         settings.add(hint("加密用公钥，解密用私钥；私钥带口令时先填口令。emoji 编码要和加密时选的一致，"
                           "密文开头会带 0|块长| 的分段信息。"))
 

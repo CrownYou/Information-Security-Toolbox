@@ -309,16 +309,21 @@ class CkksPwdPage(PageBase):
         self.new_password = QLineEdit()
         self.new_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.new_password.setPlaceholderText("添加或修改时填新口令")
+        self.confirm_new_password = QLineEdit()
+        self.confirm_new_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.confirm_new_password.setPlaceholderText("再次输入新口令")
         ops.add(_labeled_row("当前口令", self.old_password))
         ops.add(_labeled_row("新口令", self.new_password))
+        ops.add(_labeled_row("确认新口令", self.confirm_new_password))
         ops.add(_button_row(make_button("添加口令", "primary", self._add),
                             make_button("去除口令", "secondary", self._remove),
                             make_button("修改口令", "secondary", self._change)))
         self.message = QLabel("")
         self.message.setWordWrap(True)
         ops.add(self.message)
-        ops.add(hint("添加口令只填新口令；去除和修改要填当前口令。口令经 SHA-256 派生 AES-256 密钥，"
-                     "再用固定 IV 做 CBC 加密，写法和原版一致，改过的文件原版也能读。"))
+        ops.add(hint("添加和修改口令时，两次输入的新口令必须一致；去除和修改要填当前口令。"
+                     "口令经 SHA-256 派生 AES-256 密钥，再用固定 IV 做 CBC 加密，"
+                     "写法和原版一致，改过的文件原版也能读。"))
         ops.add(hint("操作会直接覆盖这个私钥文件，建议先备份；口令区分大小写。"))
 
         self.path_field.edit.textChanged.connect(self._forget)
@@ -359,8 +364,15 @@ class CkksPwdPage(PageBase):
         self.path_field.set_path("")
         self.old_password.clear()
         self.new_password.clear()
+        self.confirm_new_password.clear()
         self._forget()
         self._say(self.message, "")
+
+    def _check_new_password(self, action):
+        if self.new_password.text() != self.confirm_new_password.text():
+            self._say(self.message, "%s失败：两次输入的新口令不一致" % action, C.danger)
+            return False
+        return True
 
     def _write(self, data, message):
         path = self.path_field.path()
@@ -378,6 +390,8 @@ class CkksPwdPage(PageBase):
 
     def _add(self):
         self._say(self.message, "")
+        if not self._check_new_password("添加口令"):
+            return
         try:
             data = self._load()
             if ckks.is_encrypted_key(data):
@@ -400,6 +414,8 @@ class CkksPwdPage(PageBase):
 
     def _change(self):
         self._say(self.message, "")
+        if not self._check_new_password("修改口令"):
+            return
         try:
             data = self._load()
             plain = ckks.decrypt_private_key(data, self.old_password.text())

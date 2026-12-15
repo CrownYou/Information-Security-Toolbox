@@ -6,9 +6,13 @@
 """
 import base64
 import binascii
+import hashlib
+import io
 import json
 import math
 import os
+import secrets
+import string
 import struct
 import zipfile
 from dataclasses import dataclass
@@ -36,6 +40,10 @@ CHUNK_SIZE = 8 * 1024 * 1024
 _MAGIC = b"LWE1"
 _KEM_MAGIC = b"LWEF1"
 _HEADER = struct.Struct(">4sBBHHIIf")
+SECRET_BEGIN = b"-----BEGIN LWE PRIVATE KEY-----"
+SECRET_END = b"-----END LWE PRIVATE KEY-----"
+ENCRYPTED_MARK = b"Encrypted:"
+KEY_IV = b"1234567890abcdef"
 
 
 @dataclass(frozen=True)
@@ -284,21 +292,113 @@ def _save_path(path, extension):
     return path
 
 
-def _write_npz(path, fields):
+def _npz_bytes(fields):
+    buffer = io.BytesIO()
+    np.savez(buffer, **fields)
+    return buffer.getvalue()
+
+
+def _write_bytes(path, data):
     folder = os.path.dirname(os.path.abspath(path))
     if folder and not os.path.isdir(folder):
         os.makedirs(folder, exist_ok=True)
     with open(path, "wb") as stream:
-        np.savez(stream, **fields)
+        stream.write(data)
     return path
+
+
+def _write_npz(path, fields):
+    return _write_bytes(path, _npz_bytes(fields))
+
+
+def _read_npz_bytes(raw):
+    try:
+        with np.load(io.BytesIO(raw)) as data:
+            return {name: np.array(data[name]) for name in data.files}
+    except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+        raise ValueError("读取密钥文件失败：%s" % exc) from exc
 
 
 def _read_npz(path):
     try:
-        with np.load(path) as data:
-            return {name: np.array(data[name]) for name in data.files}
-    except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+        with open(path, "rb") as stream:
+            raw = stream.read()
+    except OSError as exc:
         raise ValueError("读取密钥文件失败：%s" % exc) from exc
+    return _read_npz_bytes(raw)
+
+
+def password_digest(password):
+    return hashlib.sha256((password or "").encode("utf-8")).digest()
+
+
+def check_password_pair(password, confirmation):
+    """保存或修改口令前确认两次输入一致。"""
+    if (password or "") != (confirmation or ""):
+        raise ValueError("两次输入的口令不一致")
+
+
+def _pad_last(block):
+    missing = AES.block_size - len(block)
+    if 1 <= missing <= AES.block_size - 1:
+        return block + bytes([missing]) * missing
+    return block
+
+
+def _unpad_last(block):
+    if not block:
+        return block
+    count = block[-1]
+    if 1 <= count <= AES.block_size - 1 and block[-count:] == bytes([count]) * count:
+        return block[:-count]
+    return block
+
+
+def _secret_lines(raw):
+    return [line.strip() for line in bytes(raw).replace(b"\r\n", b"\n").split(b"\n")
+            if line.strip()]
+
+
+def _encrypted_secret(raw):
+    return _secret_lines(raw)[:2] == [SECRET_BEGIN, ENCRYPTED_MARK]
+
+
+def _encrypt_secret(raw, password):
+    digest = password_digest(password)
+    prefix = "".join(secrets.choice(string.ascii_lowercase) for _ in range(6)).encode("ascii")
+    plain = prefix + digest + bytes(raw)
+    cipher = AES.new(digest, AES.MODE_CBC, KEY_IV)
+    encrypted = b"".join(cipher.encrypt(_pad_last(plain[offset:offset + AES.block_size]))
+                         for offset in range(0, len(plain), AES.block_size))
+    return b"\n".join([SECRET_BEGIN + b"\n" + ENCRYPTED_MARK,
+                       base64.b64encode(encrypted), SECRET_END])
+
+
+def _decrypt_secret(raw, password):
+    if not password:
+        raise ValueError("这个 LWE 私钥带口令，请输入私钥口令")
+    lines = _secret_lines(raw)
+    try:
+        start = lines.index(SECRET_BEGIN)
+        end = len(lines) - 1 - lines[::-1].index(SECRET_END)
+    except ValueError as exc:
+        raise ValueError("LWE 私钥文件的起止行不完整") from exc
+    if start + 1 >= end or lines[start + 1] != ENCRYPTED_MARK:
+        raise ValueError("LWE 私钥文件的 Encrypted: 标记不完整")
+    payload = b"".join(lines[start + 2:end])
+    try:
+        encrypted = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("LWE 私钥里的密文不是正确的 Base64") from exc
+    if not encrypted or len(encrypted) % AES.block_size:
+        raise ValueError("LWE 私钥里的密文长度不对，可能被删改")
+    cipher = AES.new(password_digest(password), AES.MODE_CBC, KEY_IV)
+    chunks = [cipher.decrypt(encrypted[offset:offset + AES.block_size])
+              for offset in range(0, len(encrypted), AES.block_size)]
+    plain = _unpad_last(b"".join(chunks))
+    if plain[6:38] != password_digest(password):
+        raise ValueError("LWE 私钥口令错误")
+    return plain[38:]
 
 
 def _read_params(data):
@@ -323,8 +423,8 @@ def save_public(path, params, keys):
     return target
 
 
-def save_secret(path, params, keys):
-    """只把参数、sigma 与 s 写进 .lwepk；A、b 属于公钥，不写进来。"""
+def save_secret(path, params, keys, password=""):
+    """只把参数、sigma 与 s 写进 .lwepk；带口令时改用 Encrypted: 文本容器。"""
     if not isinstance(params, LweParams):
         raise TypeError("params 必须是 LweParams")
     try:
@@ -334,12 +434,18 @@ def save_secret(path, params, keys):
     if secret is None or secret.shape != (params.n,):
         size = 0 if secret is None else secret.size
         raise ValueError("私钥长度应为 %d（收到 %d）" % (params.n, size))
-    target = _save_path(path, SECRET_EXT)
-    _write_npz(target, {
+    password = "" if password is None else str(password)
+    if password and not password.strip():
+        raise ValueError("口令不能为空")
+    raw = _npz_bytes({
         "params": np.array([params.n, params.m, params.q], dtype=np.int64),
         "sigma": np.float64(params.sigma),
         "s": secret.astype(np.int32),
     })
+    if password:
+        raw = _encrypt_secret(raw, password)
+    target = _save_path(path, SECRET_EXT)
+    _write_bytes(target, raw)
     return target
 
 
@@ -372,8 +478,8 @@ def load_public(path):
     return params, keys
 
 
-def load_secret(path):
-    """读 .lwepk，返回 (params, {"s"})。公私钥合一的旧 .lwekey 不再当私钥读。"""
+def load_secret(path, password=""):
+    """读 .lwepk，返回 (params, {"s"})。带口令的私钥要给出正确口令。"""
     extension = os.path.splitext(os.fspath(path))[1].lower()
     if extension == PUBLIC_EXT:
         raise ValueError("这是公钥文件（.lwepub），解密需要私钥，请选择 .lwepk")
@@ -382,7 +488,16 @@ def load_secret(path):
                          "请重新生成密钥并分别导出 .lwepub 与 .lwepk")
     if extension != SECRET_EXT:
         raise ValueError("私钥文件必须是 .lwepk")
-    data = _read_npz(path)
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read()
+    except OSError as exc:
+        raise ValueError("读取密钥文件失败：%s" % exc) from exc
+    if _encrypted_secret(raw):
+        raw = _decrypt_secret(raw, "" if password is None else str(password))
+    elif _secret_lines(raw)[:1] == [SECRET_BEGIN]:
+        raise ValueError("读取密钥文件失败：LWE 私钥文件的 Encrypted: 标记不完整")
+    data = _read_npz_bytes(raw)
     if "s" not in data:
         raise ValueError("读取密钥文件失败：私钥缺少 s")
     try:

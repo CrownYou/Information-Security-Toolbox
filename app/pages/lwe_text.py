@@ -4,7 +4,7 @@ import hashlib
 import time
 
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSizePolicy, QSpinBox,
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
@@ -34,6 +34,7 @@ def _labeled_result(title, area, on_copy):
     head.addWidget(make_button("复制", "ghost", on_copy))
     layout.addLayout(head)
     layout.addWidget(area)
+    holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     return holder
 
 
@@ -45,6 +46,19 @@ def _button_row(*buttons):
     layout.addStretch(1)
     holder = QWidget()
     holder.setLayout(layout)
+    return holder
+
+
+def _labeled_row(title, widget):
+    holder = QWidget()
+    layout = QHBoxLayout(holder)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(SPACE["sm"])
+    label = QLabel(title)
+    label.setObjectName("SectionLabel")
+    label.setFixedWidth(110)
+    layout.addWidget(label)
+    layout.addWidget(widget, 1)
     return holder
 
 
@@ -84,6 +98,8 @@ class LweTextPage(PageBase):
         self.secret = None
         self._busy = False
         self._syncing = False
+        self._public_dirty = False
+        self._secret_dirty = False
 
         param_card = Card("参数与密钥")
         self.add_widget(param_card)
@@ -153,7 +169,7 @@ class LweTextPage(PageBase):
         left.add(self.pub_status)
 
         left.add(muted("明文（UTF-8，单次最多 %d 字节）" % MAX_TEXT_BYTES))
-        self.plain = TextArea(96)
+        self.plain = TextArea(88)
         self.plain.setPlaceholderText("要加密的文字")
         left.add(self.plain)
 
@@ -161,26 +177,32 @@ class LweTextPage(PageBase):
         left.add(_button_row(self.encrypt_button,
                              make_button("重置", "ghost", self._reset_encrypt)))
 
-        self.cipher_out = TextArea(112, read_only=True)
+        self.cipher_out = TextArea(96, read_only=True)
         left.add(_labeled_result("密文（Base64）", self.cipher_out, self._copy_cipher))
 
         left.add(muted("每比特噪声余量与试解结果"))
-        self.stats_view = TextArea(122, read_only=True)
+        self.stats_view = TextArea(100, read_only=True)
         self.stats_view.setPlaceholderText("加密后显示余量统计；载入私钥时还会试解并给出成功率")
         left.add(self.stats_view)
 
         self.encrypt_message = QLabel("")
         self.encrypt_message.setWordWrap(True)
         self.encrypt_message.setStyleSheet("color: %s;" % C.text_muted)
+        self.encrypt_message.setVisible(False)
         left.add(self.encrypt_message)
         left.add(hint("噪声调大后解密开始出错：判断一个比特只需要 c−a·s 离 0 还是离 q/2 更近，"
                       "噪声足够大时它会被推到另一个中心，比特就翻转了。右边会显示余量统计，"
                       "但逐比特 LWE 没有完整性校验，是否全对还要用原文核对。"))
+        left.body.addStretch(1)
 
         self.sec_field = PathField("私钥文件（.lwepk）",
                                    file_filter="LWE 私钥 (*.lwepk);;所有文件 (*.*)")
         self.sec_field.set_path(lattice.default_secret_path())
         right.add(self.sec_field)
+        self.sec_password = QLineEdit()
+        self.sec_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.sec_password.setPlaceholderText("私钥带口令时填写")
+        right.add(_labeled_row("私钥口令", self.sec_password))
         right.add(_button_row(make_button("载入私钥", "ghost", self._load_private)))
         self.sec_status = QLabel("私钥未载入")
         self.sec_status.setWordWrap(True)
@@ -188,7 +210,7 @@ class LweTextPage(PageBase):
         right.add(self.sec_status)
 
         right.add(muted("密文（Base64）"))
-        self.cipher_in = TextArea(96)
+        self.cipher_in = TextArea(88)
         self.cipher_in.setPlaceholderText("粘贴左边生成的 Base64 密文")
         right.add(self.cipher_in)
 
@@ -196,25 +218,31 @@ class LweTextPage(PageBase):
         right.add(_button_row(self.decrypt_button,
                               make_button("重置", "ghost", self._reset_decrypt)))
 
-        self.plain_out = TextArea(112, read_only=True)
+        self.plain_out = TextArea(96, read_only=True)
         right.add(_labeled_result("明文", self.plain_out, self._copy_plain))
 
         self.decrypt_stats = QLabel("")
         self.decrypt_stats.setWordWrap(True)
         self.decrypt_stats.setStyleSheet("color: %s;" % C.text_muted)
+        self.decrypt_stats.setVisible(False)
         right.add(self.decrypt_stats)
 
         self.decrypt_message = QLabel("")
         self.decrypt_message.setWordWrap(True)
         self.decrypt_message.setStyleSheet("color: %s;" % C.text_muted)
+        self.decrypt_message.setVisible(False)
         right.add(self.decrypt_message)
         right.add(hint("逐比特 LWE 没有完整性校验：噪声大到翻转比特时，解出来仍可能是"
                        "一段合法但错误的文字。右边会显示平均余量，是否全对还要用原文核对。"))
+        right.body.addStretch(1)
 
         for widget in (self.n_value, self.m_value, self.sigma_value):
             widget.valueChanged.connect(self._params_changed)
         self.q_box.currentTextChanged.connect(self._params_changed)
         self.n_value.valueChanged.connect(self._sync_m)
+        self.pub_field.edit.textChanged.connect(self._public_path_changed)
+        self.sec_field.edit.textChanged.connect(self._secret_path_changed)
+        self.sec_password.textChanged.connect(self._secret_password_changed)
 
     def _params(self):
         return lattice.LweParams(
@@ -224,6 +252,7 @@ class LweTextPage(PageBase):
     def _say(self, label, text, color=None):
         label.setText(text)
         label.setStyleSheet("color: %s;" % (color or C.text_muted))
+        label.setVisible(bool(text))
 
     def _sync_m(self, *_):
         n = self.n_value.value()
@@ -325,21 +354,45 @@ class LweTextPage(PageBase):
         self._say(self.key_status, "临时密钥对已就绪：%s；生成耗时 %.1f ms。左右两边可以直接用。"
                   % (params.summary(), elapsed), C.success)
 
+    def _public_path_changed(self, *_):
+        if not self.pub_field.path():
+            self._public_dirty = False
+            return
+        self._public_dirty = True
+        self._load_public()
+
+    def _secret_path_changed(self, *_):
+        if not self.sec_field.path():
+            self._secret_dirty = False
+            return
+        self._secret_dirty = True
+        self._load_private()
+
+    def _secret_password_changed(self, *_):
+        if not self.sec_field.path():
+            return
+        self._secret_dirty = True
+        self._load_private()
+
     def _load_public(self):
         path = self.pub_field.path()
+        error = ""
         if not path:
-            self._say(self.encrypt_message, "请先填写公钥文件的位置", C.danger)
-            return
-        if path.lower().endswith(lattice.SECRET_EXT):
-            self._say(self.encrypt_message,
-                      "加密只需要公钥：这是私钥文件（.lwepk），请选择 .lwepub", C.danger)
-            return
-        try:
-            params, keys = lattice.load_public(path)
-        except (OSError, ValueError) as exc:
-            self._say(self.encrypt_message, "载入失败：%s" % exc, C.danger)
-            return
+            error = "请先填写公钥文件的位置"
+        elif path.lower().endswith(lattice.SECRET_EXT):
+            error = "加密只需要公钥：这是私钥文件（.lwepk），请选择 .lwepub"
+        else:
+            try:
+                params, keys = lattice.load_public(path)
+            except (OSError, ValueError) as exc:
+                error = "载入失败：%s" % exc
+        if error:
+            self.public = None
+            self.pub_status.setText("公钥未载入")
+            self._say(self.encrypt_message, error, C.danger)
+            return False
         self._apply_public(params, keys, "来自 " + path)
+        self._public_dirty = False
         if keys.get("legacy"):
             self._say(self.encrypt_message,
                       "已载入旧格式 .lwekey：私钥 s 已丢弃，只保留 A、b。"
@@ -347,27 +400,36 @@ class LweTextPage(PageBase):
         else:
             self._say(self.encrypt_message, "已载入公钥文件：%s（不含私钥 s）" % path,
                       C.success)
+        return True
 
     def _load_private(self):
         path = self.sec_field.path()
+        error = ""
         if not path:
-            self._say(self.decrypt_message, "请先填写私钥文件的位置", C.danger)
-            return
-        if path.lower().endswith(lattice.PUBLIC_EXT):
-            self._say(self.decrypt_message,
-                      "解密需要私钥：这是公钥文件（.lwepub），请选择 .lwepk", C.danger)
-            return
-        try:
-            params, keys = lattice.load_secret(path)
-        except (OSError, ValueError) as exc:
-            self._say(self.decrypt_message, "载入失败：%s" % exc, C.danger)
-            return
+            error = "请先填写私钥文件的位置"
+        elif path.lower().endswith(lattice.PUBLIC_EXT):
+            error = "解密需要私钥：这是公钥文件（.lwepub），请选择 .lwepk"
+        else:
+            try:
+                params, keys = lattice.load_secret(path, password=self.sec_password.text())
+            except (OSError, ValueError) as exc:
+                error = "载入失败：%s" % exc
+        if error:
+            self.secret = None
+            self.sec_status.setText("私钥未载入")
+            self._say(self.decrypt_message, error, C.danger)
+            return False
         self._apply_secret(params, keys, "来自 " + path)
+        self._secret_dirty = False
         self._say(self.decrypt_message, "已载入私钥文件：%s（只用于解密）" % path, C.success)
+        return True
 
     def _encrypt(self):
         if self._busy:
             return
+        if self._public_dirty and self.pub_field.path():
+            if not self._load_public():
+                return
         if self.params is None or self.public is None:
             if self.secret is not None:
                 self._say(self.encrypt_message,
@@ -433,6 +495,9 @@ class LweTextPage(PageBase):
     def _decrypt(self):
         if self._busy:
             return
+        if self._secret_dirty and self.sec_field.path():
+            if not self._load_private():
+                return
         if self.secret is None:
             if self.public is not None:
                 self._say(self.decrypt_message,
@@ -499,6 +564,7 @@ class LweTextPage(PageBase):
                max(stats["margins"]) if stats["margins"] else 0, q // 4))
         self.decrypt_stats.setStyleSheet(
             "color: %s;" % (C.warning if noisy else C.success))
+        self.decrypt_stats.setVisible(True)
 
     def _copy_cipher(self):
         text = self.cipher_out.toPlainText()
@@ -526,4 +592,5 @@ class LweTextPage(PageBase):
         self.cipher_in.clear()
         self.plain_out.clear()
         self.decrypt_stats.setText("")
+        self.decrypt_stats.setVisible(False)
         self._say(self.decrypt_message, "")

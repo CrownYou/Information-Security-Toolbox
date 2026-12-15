@@ -13,7 +13,7 @@ from app.pages.aes_file import TargetPicker, labeled_row, page_qss
 from app.pages.base import PageBase
 from app.tasks import run_async
 from app.theme import C, SPACE
-from app.widgets import PathField, TextArea, hint, make_button
+from app.widgets import Card, PathField, TextArea, hint, make_button
 
 
 def _first_existing(builder):
@@ -35,14 +35,26 @@ class RsaFilePage(PageBase):
             "可以只加密开头一部分，也可以按斑马线间隔加密，密文与原版互通。")
         self.setStyleSheet(page_qss())
 
-        encrypt_card = self.add_card("加密文件（夹）")
+        keys = self.add_card("密钥")
         self.public_field = PathField("收信人公钥",
                                       file_filter="RSA 公钥 (*.pem);;所有文件 (*.*)")
         default_public = _first_existing(rsa.default_public_path)
         if default_public:
             self.public_field.set_path(default_public)
-        encrypt_card.add(self.public_field)
+        keys.add(self.public_field)
+        self.private_field = PathField("自己的私钥",
+                                       file_filter="RSA 私钥 (*.pem);;所有文件 (*.*)")
+        default_private = _first_existing(rsa.default_private_path)
+        if default_private:
+            self.private_field.set_path(default_private)
+        keys.add(self.private_field)
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText("私钥没有口令时留空")
+        keys.add(labeled_row("私钥口令", self.password))
+        keys.add(hint("加密用收信人公钥，解密用自己私钥；私钥带口令时先填口令。"))
 
+        encrypt_card = Card("加密文件（夹）")
         self.enc_target = TargetPicker("待加密")
         encrypt_card.add(self.enc_target)
 
@@ -82,19 +94,7 @@ class RsaFilePage(PageBase):
                               "文件夹只取第一层文件，存到该文件夹下新建的 RSA_Encrypted 里，"
                               "子文件夹不会递归处理。"))
 
-        decrypt_card = self.add_card("解密文件（夹）")
-        self.private_field = PathField("自己的私钥",
-                                       file_filter="RSA 私钥 (*.pem);;所有文件 (*.*)")
-        default_private = _first_existing(rsa.default_private_path)
-        if default_private:
-            self.private_field.set_path(default_private)
-        decrypt_card.add(self.private_field)
-
-        self.password = QLineEdit()
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password.setPlaceholderText("私钥没有口令时留空")
-        decrypt_card.add(labeled_row("私钥口令", self.password))
-
+        decrypt_card = Card("解密文件（夹）")
         self.dec_target = TargetPicker("待解密")
         decrypt_card.add(self.dec_target)
 
@@ -118,6 +118,9 @@ class RsaFilePage(PageBase):
         decrypt_card.add(self.dec_status)
         decrypt_card.add(hint("输出位置：单个文件存到同目录的 <原名>_RSA_Decrypted.<后缀>；"
                               "文件夹只取第一层文件，存到该文件夹下新建的 RSA_Decrypted 里。"))
+        encrypt_card.body.addStretch(1)
+        decrypt_card.body.addStretch(1)
+        self.add_columns(encrypt_card, decrypt_card)
 
         log_card = self.add_card("结果日志")
         self.log = TextArea(150, read_only=True)

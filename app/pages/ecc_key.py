@@ -203,16 +203,19 @@ class EccPwdPage(PageBase):
         self.add_widget(ops)
         self.old_password = _password_edit("去除或修改时填当前口令")
         self.new_password = _password_edit("添加或修改时填新口令")
+        self.confirm_new_password = _password_edit("再次输入新口令")
         ops.add(_labeled_row("当前口令", self.old_password))
         ops.add(_labeled_row("新口令", self.new_password))
+        ops.add(_labeled_row("确认新口令", self.confirm_new_password))
         ops.add(_button_row(make_button("添加口令", "primary", self._add),
                             make_button("去除口令", "secondary", self._remove),
                             make_button("修改口令", "secondary", self._change)))
         self.message = QLabel("")
         self.message.setWordWrap(True)
         ops.add(self.message)
-        ops.add(hint("添加口令只填新口令；去除和修改要填当前口令。口令经 SHA-256 派生 AES-256 密钥，"
-                     "再用固定 IV 做 CBC 加密，写法与原版一致，改过的文件原版也能读。"))
+        ops.add(hint("添加和修改口令时，两次输入的新口令必须一致；去除和修改要填当前口令。"
+                     "口令经 SHA-256 派生 AES-256 密钥，再用固定 IV 做 CBC 加密，"
+                     "写法与原版一致，改过的文件原版也能读。"))
         ops.add(hint("注意：原版生成的私钥本体固定带 \"1234\" 口令，这一页加的是外层「使用密码」，"
                      "去除后本体仍需要 1234；读取密钥时程序会自动用 1234 解本体。"))
         ops.add(hint("操作会直接覆盖这个私钥文件，建议先备份；口令区分大小写。"))
@@ -253,8 +256,15 @@ class EccPwdPage(PageBase):
         self.path_field.set_path("")
         self.old_password.clear()
         self.new_password.clear()
+        self.confirm_new_password.clear()
         self._forget()
         self._say(self.message, "")
+
+    def _check_new_password(self, action):
+        if self.new_password.text() != self.confirm_new_password.text():
+            self._say(self.message, "%s失败：两次输入的新口令不一致" % action, C.danger)
+            return False
+        return True
 
     def _write(self, data, message):
         path = self.path_field.path()
@@ -272,6 +282,8 @@ class EccPwdPage(PageBase):
 
     def _add(self):
         self._say(self.message, "")
+        if not self._check_new_password("添加口令"):
+            return
         try:
             data = self._load()
             if ecc.is_encrypted(data):
@@ -294,6 +306,8 @@ class EccPwdPage(PageBase):
 
     def _change(self):
         self._say(self.message, "")
+        if not self._check_new_password("修改口令"):
+            return
         try:
             data = self._load()
             plain = ecc.decrypt_private(data, self.old_password.text())
