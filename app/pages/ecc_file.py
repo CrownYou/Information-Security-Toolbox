@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from app.core import ecc
 from app.pages.aes_file import TargetPicker, labeled_row, page_qss
 from app.pages.base import PageBase
+from app.pages.decrypt_actions import DecryptActions
 from app.tasks import run_async
 from app.theme import C, SPACE
 from app.widgets import Card, PathField, TextArea, hint, make_button
@@ -34,6 +35,7 @@ class EccFilePage(PageBase):
             "双方先用 ECC 密钥协商出 AES-256 会话密钥，再按 AES 文件格式加密。可以整份加密、"
             "只加密开头一段，或按斑马线间隔加密，密文与原版互通。")
         self.setStyleSheet(page_qss())
+        self._decrypt_folder = False
 
         keys = self.add_card("密钥（协商会话密钥）")
         self.public_field = PathField("对方的 ECC 公钥",
@@ -119,8 +121,16 @@ class EccFilePage(PageBase):
         decrypt_card.add(self.dec_bar)
         self.dec_status = self._message_label()
         decrypt_card.add(self.dec_status)
+
+        self.decrypt_actions = DecryptActions(
+            say=lambda text, color=None: self._say(self.dec_status, text, color),
+            write_log=self._write_log)
+        self.open_button = self.decrypt_actions.open_button
+        self.burn_button = self.decrypt_actions.burn_button
+        decrypt_card.add(self.decrypt_actions)
         decrypt_card.add(hint("输出位置：单个文件存到同目录的 <原名>_ECC_Decrypted.<后缀>；"
-                              "文件夹只取第一层文件，存到该文件夹下新建的 ECC_Decrypted 里。"))
+                              "文件夹只取第一层文件，存到该文件夹下新建的 ECC_Decrypted 里。"
+                              "「阅后即焚」只删除刚解密出来的明文，密文文件会保留。"))
         encrypt_card.body.addStretch(1)
         decrypt_card.body.addStretch(1)
         self.add_columns(encrypt_card, decrypt_card)
@@ -262,6 +272,9 @@ class EccFilePage(PageBase):
         end = self.zebra_end.text().strip()
         if not begin or not end:
             raise ValueError("请填写斑马线的起始位置和末尾位置")
+        if self.zebra_unit.currentIndex() == 0:
+            begin = begin.rstrip("%").strip() + "%"
+            end = end.rstrip("%").strip() + "%"
         try:
             width = int(self.zebra_width.text().strip())
             number = int(self.zebra_number.text().strip())
@@ -319,6 +332,8 @@ class EccFilePage(PageBase):
             self._say(self.dec_status, "解密失败：%s" % exc, C.danger)
             return
 
+        self._decrypt_folder = folder
+        self.decrypt_actions.clear()
         self._set_busy(True, "解密")
         self.dec_bar.setVisible(True)
         self.dec_bar.setRange(0, 0)
@@ -362,6 +377,23 @@ class EccFilePage(PageBase):
         message = "%s完成：%d 个成功，%d 个失败。" % (
             action, len(report.results) - len(failed), len(failed))
         self._say(status, message, C.warning if failed else C.success)
+        if action == "解密":
+            self._set_decrypt_result(report)
+
+    def _set_decrypt_result(self, report):
+        files = [item.output for item in report.results if item.ok]
+        if not files:
+            self.decrypt_actions.clear()
+            return
+        mode = "folder" if self._decrypt_folder else "file"
+        path = report.out_dir if self._decrypt_folder else files[0]
+        self.decrypt_actions.set_result(mode, path, files)
+
+    def _open_result(self):
+        self.decrypt_actions.open_result()
+
+    def _burn(self):
+        self.decrypt_actions.burn()
 
     def _on_encrypted(self, report, error):
         self._finish(report, error, self.enc_bar, self.enc_status, "加密")
@@ -379,4 +411,5 @@ class EccFilePage(PageBase):
     def _clear_decrypt(self):
         self.dec_target.clear()
         self.dec_bar.setVisible(False)
+        self.decrypt_actions.clear()
         self._say(self.dec_status, "等待开始")

@@ -6,6 +6,7 @@
 import base64
 import math
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -17,14 +18,16 @@ import numpy as np
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QLabel, QRadioButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton, QRadioButton,
+    QVBoxLayout, QWidget,
 )
 
 from app import preferences
-from app.core import lattice, rsa, threshold
+from app.core import aes, ecc, lattice, rsa, threshold
 from app.login import LoginDialog
 from app.nav import iter_features
 from app.pages import ecc_sign as ecc_sign_page
+from app.pages import lattice_sign as lattice_sign_page
 from app.pages import rsa_sign as rsa_sign_page
 from app.pages import tss_sign as tss_sign_page
 from app.pages.about import AboutPage, SettingsPage
@@ -32,22 +35,26 @@ from app.pages.aes_file import AesFilePage
 from app.pages.aes_word import AesWordPage
 from app.pages.ckks_key import CkksPwdPage
 from app.pages.ecc_file import EccFilePage
-from app.pages.ecc_key import EccPwdPage
+from app.pages.ecc_key import EccKeyPage, EccPwdPage
 from app.pages.ecc_sign import EccSignPage
 from app.pages.ecc_word import EccWordPage
 from app.pages.hash_word import HashWordPage
 from app.pages.help import TOPICS
 from app.pages.help_index import HelpIndexPage
 from app.pages.lattice_demo import LatticeDemoPage
+from app.pages.lattice_sign import LatticeSignPage
 from app.pages.lwe_file import LweFilePage
 from app.pages.lwe_key import LweKeyPage
+from app.pages.lwe_pwd import LwePwdPage
 from app.pages.lwe_text import LweTextPage
 from app.pages.mlkem import MlKemPage, PQC_AVAILABLE
 from app.pages.rsa_file import RsaFilePage
+from app.pages.rsa_key import RsaKeyPage
 from app.pages.rsa_pwd import RsaPwdPage
 from app.pages.rsa_sign import RsaSignPage
 from app.pages.rsa_word import RsaWordPage
 from app.pages.stego_zip import StegoZipPage
+from app.pages.tss_file import TssFilePage
 from app.pages.tss_key import TssKeyPage
 from app.pages.tss_sign import TssSignPage
 from app.pages.tss_text import TssTextPage
@@ -83,6 +90,17 @@ def wait(app, seconds):
         time.sleep(0.02)
 
 
+def wait_until(app, condition, seconds=5.0):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+        if condition():
+            return True
+    app.processEvents()
+    return bool(condition())
+
+
 def grab(app, widget, name):
     process(app)
     pixmap = widget.grab()
@@ -111,6 +129,14 @@ def card_of(widget):
     while widget is not None and not isinstance(widget, widgets.Card):
         widget = widget.parentWidget()
     return widget
+
+
+def card_with_title(page, title):
+    for card in page.findChildren(widgets.Card):
+        for label in card.findChildren(QLabel):
+            if label.objectName() == "CardTitle" and label.text() == title:
+                return card
+    return None
 
 
 def _near(color, target, tolerance):
@@ -181,7 +207,7 @@ def main():
     rows = window.sidebar._rows
     all_features = list(iter_features(window.catalog))
     check("共 8 个分类", len(window.catalog) == 8, len(window.catalog))
-    check("两级目录仍是 53 个页面", len(all_features) == 53, len(all_features))
+    check("两级目录已是 55 个页面", len(all_features) == 55, len(all_features))
     category_titles = [category.title for category in window.catalog]
     check("格密码不再是独立分类", "格密码" not in category_titles, category_titles)
     asymmetric = window.catalog[0]
@@ -192,11 +218,12 @@ def main():
     lattice_group = next((group for group in asymmetric.groups
                           if group.title == "格密码（后量子）"), None)
     lattice_features = list(lattice_group.features) if lattice_group else []
-    check("格密码（后量子）分组含 5 页且顺序正确",
+    check("格密码（后量子）分组含 7 页且顺序正确",
           [feature.key for feature in lattice_features]
-          == ["lwe_key", "lwe_text", "lwe_file", "mlkem", "lattice_demo"],
+          == ["lwe_key", "lwe_pwd", "lwe_text", "lwe_file", "mlkem", "mldsa_sign",
+              "lattice_demo"],
           [feature.key for feature in lattice_features])
-    check("格密码五条页面都已接上", all(feature.ready for feature in lattice_features))
+    check("格密码七条页面都已接上", all(feature.ready for feature in lattice_features))
     check("门限签名介绍不再单独占导航页",
           not any(feature.key in ("intro", "tss_intro") for feature in all_features),
           [feature.key for feature in all_features if "intro" in feature.key])
@@ -208,6 +235,14 @@ def main():
            for group, _caption, _items in row.groups if len(group.features) < 2])
     check("分组小标题都已显示", all(caption.isVisible()
                                    for row in rows for _group, caption, _items in row.groups))
+    check("首页迁移进度显示 55 / 55 个页面",
+          any("已迁移 55 / 55 个页面" in label.text()
+              for label in window._page.findChildren(QLabel)),
+          [label.text() for label in window._page.findChildren(QLabel)
+           if "已迁移" in label.text()])
+    check("状态栏显示已迁移 55 / 55 个页面",
+          window.count_label.text() == "已迁移 55 / 55 个页面",
+          window.count_label.text())
 
     first = rows[0]
     first.toggle.click()
@@ -244,7 +279,7 @@ def main():
     process(app, 3)
     lattice_hits = [button.text() for _feature, button in window.sidebar._buttons
                     if button.isVisible()]
-    check("搜索「格密码」命中 5 条", len(lattice_hits) == 5, lattice_hits)
+    check("搜索「格密码」命中 7 条", len(lattice_hits) == 7, lattice_hits)
     check("搜索「格密码」时只展开格密码（后量子）分组",
           lattice_caption.isVisible() and not rsa_caption.isVisible(),
           (lattice_caption.isVisible(), rsa_caption.isVisible()))
@@ -410,6 +445,284 @@ def main():
     tss_text.close()
     threshold.session["group"] = None
 
+    # 门限文件页：加密大小控件、部分加密与斑马线往返
+    tss_file = TssFilePage()
+    tss_file.move(-4200, 0)
+    tss_file.resize(1220, 940)
+    tss_file.show()
+    process(app)
+    check("门限文件页加密大小选项与 LWE 文件页一致",
+          [tss_file.size_choice.itemText(i)
+           for i in range(tss_file.size_choice.count())]
+          == list(lattice.FILE_SIZE_CHOICES),
+          [tss_file.size_choice.itemText(i)
+           for i in range(tss_file.size_choice.count())])
+    check("门限文件页有自定义单位数与斑马线五个参数",
+          hasattr(tss_file, "custom_units")
+          and hasattr(tss_file, "zebra_unit")
+          and hasattr(tss_file, "zebra_begin") and hasattr(tss_file, "zebra_end")
+          and hasattr(tss_file, "zebra_width") and hasattr(tss_file, "zebra_number"))
+    check("门限文件页默认隐藏自定义长度与斑马线参数",
+          not tss_file.custom_row.isVisible() and not tss_file.zebra_holder.isVisible())
+    file_buttons = [button.text() for button in tss_file.findChildren(QPushButton)]
+    check("门限文件页保留打开结果所在文件夹与阅后即焚按钮",
+          "打开结果所在文件夹" in file_buttons and "阅后即焚" in file_buttons,
+          file_buttons)
+    tss_decrypt_card = card_with_title(tss_file, "② 解密文件 / 文件夹")
+    check("门限文件页解密侧有「解密完成后删除密文文件」复选框且默认不勾选",
+          hasattr(tss_file, "delete_cipher")
+          and isinstance(tss_file.delete_cipher, QCheckBox)
+          and tss_file.delete_cipher.text() == "解密完成后删除密文文件"
+          and tss_decrypt_card is not None
+          and tss_decrypt_card.isAncestorOf(tss_file.delete_cipher)
+          and not tss_file.delete_cipher.isChecked(),
+          (getattr(tss_file, "delete_cipher", None), tss_decrypt_card))
+    tss_file.size_choice.setCurrentText(threshold.CUSTOM_UNITS)
+    process(app)
+    check("门限文件页选其他长度时显示自定义单位输入", tss_file.custom_row.isVisible())
+    tss_file.size_choice.setCurrentText(threshold.ZEBRA)
+    process(app)
+    check("门限文件页选斑马线时显示斑马线参数",
+          tss_file.zebra_holder.isVisible() and not tss_file.custom_row.isVisible())
+    tss_file.size_choice.setCurrentText(threshold.FULL_FILE)
+    process(app)
+    check("门限文件页切回完整文件后隐藏自定义参数",
+          not tss_file.custom_row.isVisible() and not tss_file.zebra_holder.isVisible())
+
+    tss_file_group = threshold.generate_dealer_key(3, 5)
+    threshold.remember_group(tss_file_group)
+    tss_file.panel.use_session()
+    process(app)
+    tss_root = tempfile.mkdtemp(prefix="tss-file-smoke-")
+    tss_payload = bytes((i * 37 + 11) % 256 for i in range(4096))
+    tss_source = os.path.join(tss_root, "tss-partial.bin")
+    with open(tss_source, "wb") as stream:
+        stream.write(tss_payload)
+    tss_file.enc_target.file_field.set_path(tss_source)
+    tss_file.size_choice.setCurrentText("10单位")
+    process(app)
+    tss_file._encrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_partial_path = tss_source + ".tdec"
+    check("门限文件页部分加密写出 .tdec", os.path.isfile(tss_partial_path), tss_partial_path)
+    with open(tss_partial_path, "rb") as stream:
+        tss_partial_raw = stream.read()
+    tss_partial_doc = threshold.package_from_bytes(tss_partial_raw)
+    check("门限部分加密头部记录 version 2、范围与单位",
+          tss_partial_doc.get("version") == 2
+          and tss_partial_doc.get("mode") == "prefix"
+          and tss_partial_doc.get("units") == 10
+          and tss_partial_doc.get("segments") == [[0, 10 * threshold.UNIT_BYTES]],
+          {key: tss_partial_doc.get(key)
+           for key in ("version", "mode", "units", "segments")})
+    check("门限部分加密把未加密后缀原样留在密文里",
+          tss_partial_raw.endswith(tss_payload[10 * threshold.UNIT_BYTES:]),
+          tss_partial_raw[-16:])
+    tss_file.dec_target.file_field.set_path(tss_partial_path)
+    tss_file._decrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_restored = os.path.join(tss_root, "tss-partial_TSS_Decrypted.bin")
+    tss_restored_bytes = b""
+    if os.path.isfile(tss_restored):
+        with open(tss_restored, "rb") as stream:
+            tss_restored_bytes = stream.read()
+    check("门限部分加密解密后明文逐字节等于原文",
+          os.path.isfile(tss_restored) and tss_restored_bytes == tss_payload,
+          tss_restored)
+    tss_file._burn()
+    process(app)
+    check("门限文件页阅后即焚只删刚解密的明文、保留密文",
+          not os.path.exists(tss_restored) and os.path.isfile(tss_partial_path),
+          (os.path.exists(tss_restored), os.path.isfile(tss_partial_path)))
+
+    tss_zebra_source = os.path.join(tss_root, "tss-zebra.bin")
+    with open(tss_zebra_source, "wb") as stream:
+        stream.write(tss_payload)
+    tss_file.enc_target.file_field.set_path(tss_zebra_source)
+    tss_file.size_choice.setCurrentText(threshold.ZEBRA)
+    tss_file.zebra_unit.setCurrentIndex(0)
+    tss_file.zebra_begin.setText("0%")
+    tss_file.zebra_end.setText("90%")
+    tss_file.zebra_width.setText("1")
+    tss_file.zebra_number.setText("2")
+    process(app)
+    tss_file._encrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_zebra_path = tss_zebra_source + ".tdec"
+    check("门限文件页斑马线加密写出 .tdec", os.path.isfile(tss_zebra_path), tss_zebra_path)
+    with open(tss_zebra_path, "rb") as stream:
+        tss_zebra_raw = stream.read()
+    tss_zebra_doc = threshold.package_from_bytes(tss_zebra_raw)
+    check("门限斑马线头部记录参数、布局与加密区间",
+          tss_zebra_doc.get("version") == 2
+          and tss_zebra_doc.get("mode") == "zebra"
+          and tss_zebra_doc.get("zebra")
+          == {"begin": "0%", "width": 1, "number": 2, "end": "90%"}
+          and tss_zebra_doc.get("layout") == [0, 112, 3462, 2, 410]
+          and tss_zebra_doc.get("segments") == [[0, 112], [3574, 112]],
+          {key: tss_zebra_doc.get(key) for key in ("version", "mode", "zebra", "layout")})
+    check("门限斑马线密文里保留两段未加密明文",
+          tss_payload[112:3574] in tss_zebra_raw and tss_payload[3686:] in tss_zebra_raw)
+    tss_file.dec_target.file_field.set_path(tss_zebra_path)
+    tss_file._decrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_zebra_restored = os.path.join(tss_root, "tss-zebra_TSS_Decrypted.bin")
+    tss_zebra_restored_bytes = b""
+    if os.path.isfile(tss_zebra_restored):
+        with open(tss_zebra_restored, "rb") as stream:
+            tss_zebra_restored_bytes = stream.read()
+    check("门限斑马线解密后明文逐字节等于原文",
+          os.path.isfile(tss_zebra_restored)
+          and tss_zebra_restored_bytes == tss_payload,
+          tss_zebra_restored)
+
+    tss_delete_source = os.path.join(tss_root, "tss-delete-single.bin")
+    tss_delete_payload = bytes((i * 13 + 7) % 256 for i in range(3000))
+    with open(tss_delete_source, "wb") as stream:
+        stream.write(tss_delete_payload)
+    tss_file.enc_target.file_field.set_path(tss_delete_source)
+    tss_file.size_choice.setCurrentText("10单位")
+    tss_file.delete_cipher.setChecked(False)
+    process(app)
+    tss_file._encrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_delete_cipher = tss_delete_source + ".tdec"
+    tss_delete_plain = os.path.join(tss_root, "tss-delete-single_TSS_Decrypted.bin")
+    check("门限文件页保留只加密开头若干单位并写出 .tdec",
+          os.path.isfile(tss_delete_cipher), tss_delete_cipher)
+    tss_file.dec_target.file_field.set_path(tss_delete_cipher)
+    tss_file._decrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_delete_bytes = b""
+    if os.path.isfile(tss_delete_plain):
+        with open(tss_delete_plain, "rb") as stream:
+            tss_delete_bytes = stream.read()
+    check("门限文件页未勾选时不删除密文且开头若干单位解密逐字节还原",
+          os.path.isfile(tss_delete_plain) and tss_delete_bytes == tss_delete_payload
+          and os.path.isfile(tss_delete_cipher) and "解密失败" not in tss_file.dec_status.text(),
+          (tss_file.dec_status.text(), os.path.isfile(tss_delete_cipher)))
+    tss_file._burn()
+    process(app)
+    tss_file.delete_cipher.setChecked(True)
+    process(app)
+    tss_file._decrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    tss_delete_bytes = b""
+    if os.path.isfile(tss_delete_plain):
+        with open(tss_delete_plain, "rb") as stream:
+            tss_delete_bytes = stream.read()
+    check("门限文件页勾选后单个文件解密成功即删除 .tdec",
+          os.path.isfile(tss_delete_plain) and tss_delete_bytes == tss_delete_payload
+          and not os.path.exists(tss_delete_cipher)
+          and os.path.isfile(tss_delete_source),
+          (tss_file.dec_status.text(), os.path.exists(tss_delete_cipher), tss_delete_plain))
+
+    tss_bad_cipher = os.path.join(tss_root, "tss-corrupt.tdec")
+    with open(tss_bad_cipher, "wb") as stream:
+        stream.write(b"not a threshold ciphertext")
+    tss_file.dec_target.file_field.set_path(tss_bad_cipher)
+    tss_file.delete_cipher.setChecked(True)
+    process(app)
+    tss_file._decrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    check("门限文件页单个密文解密失败时不删除该密文",
+          os.path.isfile(tss_bad_cipher) and "解密失败" in tss_file.dec_status.text(),
+          (tss_file.dec_status.text(), os.path.isfile(tss_bad_cipher)))
+
+    tss_zebra_folder = os.path.join(tss_root, "zebra-folder")
+    os.makedirs(tss_zebra_folder)
+    tss_folder_data = (("small.txt", 4096), ("medium.bin", 48000), ("large.bin", 65536))
+    for name, size in tss_folder_data:
+        with open(os.path.join(tss_zebra_folder, name), "wb") as stream:
+            stream.write(bytes((i * 29 + len(name)) % 256 for i in range(size)))
+    tss_file.enc_target.folder_radio.setChecked(True)
+    tss_file.enc_target.folder_field.set_path(tss_zebra_folder)
+    tss_file.size_choice.setCurrentText(threshold.ZEBRA)
+    tss_file.zebra_unit.setCurrentIndex(0)
+    tss_file.zebra_begin.setText("10")
+    tss_file.zebra_end.setText("100")
+    tss_file.zebra_width.setText("11")
+    tss_file.zebra_number.setText("31")
+    process(app)
+    tss_file._encrypt()
+    wait(app, 8.0)
+    process(app, 3)
+    tss_folder_out = tss_zebra_folder + "_TSS_Encrypted"
+    tss_folder_names = sorted(name for name, _size in tss_folder_data)
+    tss_folder_files = (sorted(os.listdir(tss_folder_out))
+                        if os.path.isdir(tss_folder_out) else [])
+    check("门限文件页按图一参数在文件夹上加密成功",
+          os.path.isdir(tss_folder_out) and tss_folder_files == tss_folder_names
+          and "已加密 3 个文件" in tss_file.enc_status.text()
+          and "失败" not in tss_file.enc_status.text(),
+          (tss_file.enc_status.text(), tss_folder_files))
+    tss_folder_layouts = {}
+    tss_folder_bad = []
+    for name, size in tss_folder_data:
+        with open(os.path.join(tss_folder_out, name), "rb") as stream:
+            document = threshold.package_from_bytes(stream.read())
+        if document.get("zebra") != {"begin": "10%", "width": 11, "number": 31,
+                                     "end": "100%"}:
+            tss_folder_bad.append((name, document.get("zebra")))
+        previous = 0
+        for offset, length in document.get("segments") or []:
+            if (not isinstance(offset, int) or not isinstance(length, int)
+                    or length <= 0 or offset < previous or offset + length > size):
+                tss_folder_bad.append((name, offset, length, size))
+                break
+            previous = offset + length
+        tss_folder_layouts[name] = document.get("layout")
+    check("门限文件页百分比模式把裸数字 10/100 按百分比写头，范围合法不重叠",
+          not tss_folder_bad
+          and tss_folder_layouts == {"small.txt": [410, 3696, 0, 1, 0],
+                                     "medium.bin": [4800, 1232, 166, 31, 28],
+                                     "large.bin": [6554, 1232, 693, 31, 0]},
+          (tss_folder_bad, tss_folder_layouts))
+    with open(os.path.join(tss_folder_out, "broken.tdec"), "wb") as stream:
+        stream.write(b"broken ciphertext")
+    tss_file.dec_target.folder_radio.setChecked(True)
+    tss_file.dec_target.folder_field.set_path(tss_folder_out)
+    tss_file.delete_cipher.setChecked(True)
+    process(app)
+    tss_file._decrypt()
+    wait(app, 8.0)
+    process(app, 3)
+    tss_folder_restored = os.path.join(tss_root, "zebra-folder_TSS_Decrypted")
+    tss_folder_same = {}
+    for name, size in tss_folder_data:
+        restored_path = os.path.join(tss_folder_restored, name)
+        same = False
+        if os.path.isfile(restored_path):
+            with open(restored_path, "rb") as stream:
+                same = stream.read() == bytes((i * 29 + len(name)) % 256
+                                              for i in range(size))
+        tss_folder_same[name] = same
+    check("门限文件夹按图一斑马线参数解密后每个文件逐字节等于原文",
+          all(tss_folder_same.values()) and len(tss_folder_same) == 3
+          and "已解密 3 个文件" in tss_file.dec_status.text(),
+          (tss_folder_same, tss_file.dec_status.text()))
+    tss_folder_left = (sorted(os.listdir(tss_folder_out))
+                       if os.path.isdir(tss_folder_out) else [])
+    check("门限文件夹模式仅删除成功解密的密文文件，失败密文保留",
+          tss_folder_left == ["broken.tdec"]
+          and os.path.isfile(os.path.join(tss_folder_out, "broken.tdec"))
+          and "1 个跳过" in tss_file.dec_status.text(),
+          (tss_folder_left, tss_file.dec_status.text()))
+    path, painted = grab(app, tss_file, "32b-tss-file-zebra-delete-cipher")
+    check("门限文件页斑马线文件夹与删除密文选项截图非空白", painted, path)
+    path, painted = grab(app, tss_file, "32-tss-file-partial")
+    check("门限文件页加密大小与斑马线截图非空白", painted, path)
+    tss_file.close()
+    threshold.session["group"] = None
+
     # AES 文字页：手动密钥与 emoji 密文
     aes_page = AesWordPage()
     aes_page.move(-4200, 0)
@@ -453,7 +766,7 @@ def main():
     check("AES 文字页截图非空白", painted, path)
     aes_page.close()
 
-    # LWE 密钥页：生成、截断展示、公钥私钥分开保存与读回
+    # LWE 密钥页：生成、截断展示、一次保存公钥私钥，私钥默认无口令
     lwe_key = LweKeyPage()
     lwe_key.move(-4200, 0)
     lwe_key.resize(1100, 860)
@@ -466,6 +779,17 @@ def main():
           lwe_key.public_field.path().endswith(".lwepub")
           and lwe_key.secret_field.path().endswith(".lwepk"),
           (lwe_key.public_field.path(), lwe_key.secret_field.path()))
+    password_edits = [edit for edit in lwe_key.findChildren(QLineEdit)
+                      if edit.echoMode() == QLineEdit.EchoMode.Password]
+    check("LWE 创建密钥页没有私钥口令输入框", not password_edits,
+          len(password_edits))
+    save_buttons = [button.text() for button in lwe_key.findChildren(QPushButton)]
+    check("LWE 创建密钥页只有一个「保存到文件」按钮",
+          save_buttons.count("保存到文件") == 1
+          and "保存公钥" not in save_buttons and "保存私钥" not in save_buttons,
+          save_buttons)
+    check("LWE 密钥页的保存按钮文字正确",
+          lwe_key.save_button.text() == "保存到文件", lwe_key.save_button.text())
     lwe_key._generate()
     wait(app, 3.0)
     process(app, 3)
@@ -481,41 +805,29 @@ def main():
     legacy_path = os.path.join(key_dir, "lwe-legacy-%d.lwekey" % stamp)
     lwe_key.public_field.set_path(pub_path)
     lwe_key.secret_field.set_path(sec_path)
-    lwe_key._save_public()
-    lwe_key._save_secret()
-    check("LWE 密钥页写出 .lwepub 与 .lwepk 两个文件",
+    lwe_key.save_button.click()
+    process(app, 3)
+    check("LWE 密钥页一次保存写出 .lwepub 与 .lwepk 两个文件",
           os.path.isfile(pub_path) and os.path.isfile(sec_path),
           (pub_path, sec_path))
-    check("LWE 密钥页保存公钥后提示已保存",
-          "已保存" in lwe_key.pub_message.text(), lwe_key.pub_message.text())
-    check("LWE 密钥页保存私钥后提示这是敏感内容",
-          "敏感" in lwe_key.sec_message.text(), lwe_key.sec_message.text())
+    check("LWE 密钥页保存结果同时写明两个文件路径与无口令状态",
+          pub_path in lwe_key.save_message.text()
+          and sec_path in lwe_key.save_message.text()
+          and "未设置口令" in lwe_key.save_message.text(),
+          lwe_key.save_message.text())
+    check("LWE 创建密钥页保存的私钥默认没有口令",
+          os.path.isfile(sec_path) and not lattice.secret_is_encrypted(sec_path))
     locked_path = os.path.join(key_dir, "lwe-smoke-%d-locked.lwepk" % stamp)
-    lwe_key.secret_field.set_path(locked_path)
-    lwe_key.secret_password.setText("LWE-口令")
-    lwe_key.secret_password_confirm.setText("LWE-口令-错")
-    lwe_key._save_secret()
-    check("LWE 密钥页两次私钥口令不一致时拒绝保存",
-          "不一致" in lwe_key.sec_message.text() and not os.path.exists(locked_path),
-          lwe_key.sec_message.text())
-    lwe_key.secret_password_confirm.setText("LWE-口令")
-    lwe_key._save_secret()
+    lattice.save_secret(locked_path, lwe_key.params, lwe_key.keys, password="LWE-口令")
     with open(locked_path, "rb") as stream:
         locked_raw = stream.read()
-    check("LWE 密钥页带口令保存使用 Encrypted: 头",
-          os.path.isfile(locked_path)
-          and locked_raw.startswith(b"-----BEGIN LWE PRIVATE KEY-----\nEncrypted:"),
+    check("LWE 带口令私钥样本使用 Encrypted: 头",
+          locked_raw.startswith(b"-----BEGIN LWE PRIVATE KEY-----\nEncrypted:"),
           locked_raw[:48])
-    locked_params, locked_secret = lattice.load_secret(locked_path, password="LWE-口令")
-    check("LWE 密钥页带口令保存后用正确口令读回",
-          locked_params == lwe_key.params and np.array_equal(locked_secret["s"], lwe_key.keys["s"]))
-    lwe_key.secret_field.set_path(sec_path)
-    lwe_key.secret_password.clear()
-    lwe_key.secret_password_confirm.clear()
     lwe_key.scroll.verticalScrollBar().setValue(lwe_key.scroll.verticalScrollBar().maximum())
     process(app)
-    path, painted = grab(app, lwe_key, "45b-lwe-key-password")
-    check("LWE 密钥页私钥口令输入区截图非空白", painted, path)
+    path, painted = grab(app, lwe_key, "45b-lwe-key-save")
+    check("LWE 密钥页单保存按钮与结果截图非空白", painted, path)
     lwe_key.scroll.verticalScrollBar().setValue(0)
     process(app)
     saved_params, saved_public = lattice.load_public(pub_path)
@@ -545,6 +857,102 @@ def main():
     path, painted = grab(app, lwe_key, "45-lwe-key")
     check("LWE 密钥页截图非空白", painted, path)
     lwe_key.close()
+
+    # LWE 私钥设置使用密码页：预览、添加、去除、修改与两次输入校验
+    lwe_pwd = LwePwdPage()
+    lwe_pwd.move(-4200, 0)
+    lwe_pwd.resize(1100, 860)
+    lwe_pwd.show()
+    process(app)
+    cycle_path = os.path.join(key_dir, "lwe-smoke-%d-pwd.lwepk" % stamp)
+    lattice.save_secret(cycle_path, lwe_key.params, lwe_key.keys)
+    lwe_pwd.path_field.set_path(cycle_path)
+    lwe_pwd._preview()
+    process(app)
+    check("LWE 口令页预览无口令私钥时显示参数与 s 摘要",
+          "参数：" in lwe_pwd.view.toPlainText()
+          and "s（128 个" in lwe_pwd.view.toPlainText()
+          and "没有口令" in lwe_pwd.view.toPlainText(),
+          lwe_pwd.view.toPlainText()[:120])
+    pwd_buttons = [button.text() for button in lwe_pwd.findChildren(QPushButton)]
+    check("LWE 口令页有添加、去除、修改三个按钮",
+          all(text in pwd_buttons for text in ("添加口令", "去除口令", "修改口令")),
+          pwd_buttons)
+    check("LWE 口令页提示操作前备份",
+          any("备份" in label.text() for label in lwe_pwd.findChildren(QLabel)))
+    lwe_pwd.new_password.setText("LWE-新口令")
+    lwe_pwd.confirm_new_password.setText("LWE-新口令-错")
+    lwe_pwd._add()
+    check("LWE 口令页两次新口令不一致时报错且不改文件",
+          "不一致" in lwe_pwd.message.text()
+          and not lattice.secret_is_encrypted(cycle_path),
+          lwe_pwd.message.text())
+    lwe_pwd.confirm_new_password.setText("LWE-新口令")
+    lwe_pwd._add()
+    process(app)
+    with open(cycle_path, "rb") as stream:
+        cycle_raw = stream.read()
+    check("LWE 口令页添加口令后文件使用 Encrypted: 容器",
+          lattice.secret_is_encrypted(cycle_path)
+          and cycle_raw.startswith(b"-----BEGIN LWE PRIVATE KEY-----\nEncrypted:"),
+          cycle_raw[:48])
+    check("LWE 口令页添加成功后提示文件已更新",
+          "已添加口令" in lwe_pwd.message.text()
+          and "已更新" in lwe_pwd.message.text(),
+          lwe_pwd.message.text())
+    lwe_pwd.old_password.setText("错误口令")
+    lwe_pwd._remove()
+    check("LWE 口令页当前口令错误时拒绝去除",
+          "口令错误" in lwe_pwd.message.text()
+          and lattice.secret_is_encrypted(cycle_path),
+          lwe_pwd.message.text())
+    lwe_pwd.old_password.setText("LWE-新口令")
+    lwe_pwd._remove()
+    process(app)
+    check("LWE 口令页去除口令后文件不再带口令且能读回",
+          not lattice.secret_is_encrypted(cycle_path)
+          and "已去除口令" in lwe_pwd.message.text()
+          and np.array_equal(lattice.load_secret(cycle_path)[1]["s"], lwe_key.keys["s"]),
+          lwe_pwd.message.text())
+    lwe_pwd.new_password.setText("口令-1")
+    lwe_pwd.confirm_new_password.setText("口令-1")
+    lwe_pwd._add()
+    process(app)
+    lwe_pwd.old_password.setText("口令-1")
+    lwe_pwd.new_password.setText("口令-2")
+    lwe_pwd.confirm_new_password.setText("口令-2")
+    lwe_pwd._change()
+    process(app)
+    old_failed = False
+    try:
+        lattice.load_secret(cycle_path, password="口令-1")
+    except ValueError:
+        old_failed = True
+    check("LWE 口令页修改口令后旧口令失效、新口令可读",
+          old_failed and "口令已修改" in lwe_pwd.message.text()
+          and np.array_equal(
+              lattice.load_secret(cycle_path, password="口令-2")[1]["s"],
+              lwe_key.keys["s"]),
+          lwe_pwd.message.text())
+    lwe_pwd.old_password.setText("口令-2")
+    lwe_pwd._preview()
+    process(app, 3)
+    check("LWE 口令页用当前口令预览带口令私钥",
+          "已带口令" in lwe_pwd.status.text()
+          and "参数：" in lwe_pwd.view.toPlainText(),
+          (lwe_pwd.status.text(), lwe_pwd.view.toPlainText()[:80]))
+    path, painted = grab(app, lwe_pwd, "45c-lwe-pwd")
+    check("LWE 私钥设置使用密码页截图非空白", painted, path)
+    lwe_pwd.new_password.setText("口令-3")
+    lwe_pwd.confirm_new_password.setText("口令-4")
+    lwe_pwd._change()
+    check("LWE 口令页修改时两次新口令不一致则不执行",
+          "不一致" in lwe_pwd.message.text()
+          and np.array_equal(
+              lattice.load_secret(cycle_path, password="口令-2")[1]["s"],
+              lwe_key.keys["s"]),
+          lwe_pwd.message.text())
+    lwe_pwd.close()
 
     # LWE 文字页：临时密钥、Base64 往返、余量统计、sigma=2000 失败
     lwe_text = LweTextPage()
@@ -597,6 +1005,7 @@ def main():
           bool(only_public_cipher)
           and "未载入私钥" in lwe_text.stats_view.toPlainText(),
           (only_public_cipher[:8], lwe_text.stats_view.toPlainText()[:40]))
+    lwe_text.sec_field.set_path("")
     lwe_text.cipher_in.setPlainText(only_public_cipher)
     lwe_text._decrypt()
     process(app)
@@ -631,6 +1040,7 @@ def main():
     check("LWE 文字页用拆分后的私钥解回公钥密文",
           lwe_text.plain_out.toPlainText() == "拆分密钥往返",
           lwe_text.plain_out.toPlainText())
+    lwe_text.pub_field.set_path("")
     lwe_text.public = None
     lwe_text._encrypt()
     process(app)
@@ -710,12 +1120,56 @@ def main():
     lwe_file.resize(1220, 940)
     lwe_file.show()
     process(app)
+    check("LWE 文件页公钥输入在加密卡内",
+          card_of(lwe_file.pub_field) is lwe_file.encrypt_card,
+          card_of(lwe_file.pub_field))
+    check("LWE 文件页私钥输入在解密卡内",
+          card_of(lwe_file.sec_field) is lwe_file.decrypt_card,
+          card_of(lwe_file.sec_field))
+    key_viewport = lwe_file.scroll.viewport().rect()
+    pub_corner = lwe_file.pub_field.mapTo(lwe_file.scroll.viewport(), QPoint(0, 0))
+    sec_corner = lwe_file.sec_field.mapTo(lwe_file.scroll.viewport(), QPoint(0, 0))
+    check("LWE 文件页打开时公钥与私钥输入都可见",
+          lwe_file.pub_field.isVisible() and lwe_file.sec_field.isVisible()
+          and key_viewport.contains(pub_corner)
+          and key_viewport.contains(sec_corner),
+          (pub_corner, sec_corner, key_viewport))
+    lwe_file.resize(900, 940)
+    process(app, 3)
+    check("LWE 文件页 900 宽时左右两栏等宽且顶部对齐",
+          lwe_file.encrypt_card.width() == lwe_file.decrypt_card.width()
+          and lwe_file.encrypt_card.mapTo(lwe_file, QPoint(0, 0)).y()
+          == lwe_file.decrypt_card.mapTo(lwe_file, QPoint(0, 0)).y(),
+          (lwe_file.encrypt_card.width(), lwe_file.decrypt_card.width(),
+           lwe_file.encrypt_card.mapTo(lwe_file, QPoint(0, 0)).y(),
+           lwe_file.decrypt_card.mapTo(lwe_file, QPoint(0, 0)).y()))
+    check("LWE 文件页 900 宽时没有横向滚动条",
+          lwe_file.scroll.horizontalScrollBar().maximum() == 0
+          and lwe_file.column.width() <= lwe_file.scroll.viewport().width(),
+          (lwe_file.scroll.horizontalScrollBar().maximum(),
+           lwe_file.column.width(), lwe_file.scroll.viewport().width()))
+    path, painted = grab(app, lwe_file, "48b-lwe-file-900")
+    check("LWE 文件页 900 宽截图非空白", painted, path)
+    lwe_file.resize(1220, 940)
+    process(app, 3)
     check("LWE 文件页有文件与文件夹两种目标",
           lwe_file.enc_target.file_radio.text() == "单个文件"
           and "整个文件夹" in lwe_file.enc_target.folder_radio.text(),
           lwe_file.enc_target.file_radio.text())
     check("LWE 文件页默认输出扩展名说明是 .lwefile",
           any(".lwefile" in label.text() for label in lwe_file.findChildren(QLabel)))
+    check("LWE 文件页加密大小选项与斑马线参数齐全",
+          [lwe_file.size_choice.itemText(i) for i in range(lwe_file.size_choice.count())]
+          == list(lattice.FILE_SIZE_CHOICES)
+          and hasattr(lwe_file, "custom_units")
+          and hasattr(lwe_file, "zebra_begin") and hasattr(lwe_file, "zebra_end")
+          and hasattr(lwe_file, "zebra_width") and hasattr(lwe_file, "zebra_number"),
+          [lwe_file.size_choice.itemText(i) for i in range(lwe_file.size_choice.count())])
+    check("LWE 文件页默认隐藏自定义长度与斑马线参数",
+          not lwe_file.custom_row.isVisible() and not lwe_file.zebra_holder.isVisible())
+    check("LWE 文件页没有载入公钥/载入私钥按钮",
+          not any(button.text() in ("载入公钥", "载入私钥")
+                  for button in lwe_file.findChildren(QPushButton)))
     lwe_file._temp_keypair()
     wait(app, 3.0)
     process(app, 3)
@@ -781,6 +1235,57 @@ def main():
     with open(os.path.join(restored_dir, "two_LWE_Decrypted.txt"), "rb") as stream:
         check("LWE 文件页文件夹解密内容一致", stream.read() == b"two" * 100)
 
+    zebra_batch = os.path.join(file_root, "zebra-batch")
+    os.makedirs(zebra_batch)
+    zebra_payloads = {}
+    for name, size in (("small.bin", 300), ("medium.bin", 2048),
+                       ("large.bin", 20480), ("shuiyin.png", 1213)):
+        content = bytes((i * 37 + 11) % 256 for i in range(size))
+        zebra_payloads[name] = content
+        with open(os.path.join(zebra_batch, name), "wb") as stream:
+            stream.write(content)
+    lwe_file.enc_target.folder_radio.setChecked(True)
+    lwe_file.enc_target.folder_field.set_path(zebra_batch)
+    lwe_file.size_choice.setCurrentText(lattice.ZEBRA)
+    lwe_file.zebra_unit.setCurrentIndex(0)
+    lwe_file.zebra_begin.setText("0")
+    lwe_file.zebra_end.setText("100")
+    lwe_file.zebra_width.setText("11")
+    lwe_file.zebra_number.setText("31")
+    process(app)
+    lwe_file._encrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    lwe_zebra_out = os.path.join(zebra_batch, "LWE_Encrypted")
+    lwe_zebra_names = sorted(zebra_payloads)
+    lwe_zebra_files = (sorted(os.listdir(lwe_zebra_out))
+                       if os.path.isdir(lwe_zebra_out) else [])
+    check("LWE 文件页图一斑马线参数：文件夹里 300B/2KB/20KB/1213B 全部加密成功不截断",
+          lwe_zebra_files == [name + ".lwefile" for name in lwe_zebra_names]
+          and "4 个成功，0 个失败" in lwe_file.enc_status.text(),
+          (lwe_file.enc_status.text(), lwe_zebra_files))
+    lwe_file.dec_target.folder_radio.setChecked(True)
+    lwe_file.dec_target.folder_field.set_path(lwe_zebra_out)
+    lwe_file._decrypt()
+    wait(app, 6.0)
+    process(app, 3)
+    lwe_zebra_restored_dir = os.path.join(lwe_zebra_out, "LWE_Decrypted")
+    lwe_zebra_same = {}
+    for name in lwe_zebra_names:
+        stem, extension = os.path.splitext(name)
+        restored_path = os.path.join(lwe_zebra_restored_dir,
+                                     stem + "_LWE_Decrypted" + extension)
+        same = False
+        if os.path.isfile(restored_path):
+            with open(restored_path, "rb") as stream:
+                same = stream.read() == zebra_payloads[name]
+        lwe_zebra_same[name] = same
+    check("LWE 文件页图一斑马线参数：文件夹小文件解密逐字节一致",
+          len(lwe_zebra_same) == 4 and all(lwe_zebra_same.values()),
+          (lwe_zebra_same, lwe_file.dec_status.text()))
+    lwe_file.size_choice.setCurrentText(lattice.FULL_FILE)
+    process(app)
+
     lwe_file.pub_field.set_path(pub_path)
     process(app)
     check("LWE 文件页公钥路径变化后自动载入",
@@ -824,17 +1329,21 @@ def main():
     process(app)
     path, painted = grab(app, lwe_file, "48-lwe-file")
     check("LWE 文件页截图非空白", painted, path)
+    lwe_file.sec_field.set_path("")
     lwe_file.secret = None
     lwe_file._decrypt()
     process(app)
     check("LWE 文件页只有公钥时解密被拒绝",
           "解密只需要私钥" in lwe_file.dec_status.text(), lwe_file.dec_status.text())
+    lwe_file.sec_field.set_path(sec_path)
+    lwe_file.pub_field.set_path("")
     lwe_file.public = None
     lwe_file.secret = saved_secret["s"]
     lwe_file._encrypt()
     process(app)
     check("LWE 文件页只有私钥时加密被拒绝并提示加密只需要公钥",
           "加密只需要公钥" in lwe_file.enc_status.text(), lwe_file.enc_status.text())
+    lwe_file.pub_field.set_path(pub_path)
 
     lwe_file.sec_password.setText("错误口令")
     lwe_file.sec_field.set_path(locked_path)
@@ -1051,6 +1560,279 @@ def main():
             degraded_page.close()
         importlib.reload(mlkem_module)
 
+    # ML-DSA 数字签名与验签
+    mldsa_save_dialog = lattice_sign_page.QFileDialog
+    mldsa_dir = tempfile.mkdtemp(prefix="pyside_mldsa_")
+
+    class _MldsaSaveDialog:
+        target = ""
+
+        @staticmethod
+        def getSaveFileName(*args, **kwargs):
+            return _MldsaSaveDialog.target, "ML-DSA 签名 (*.sign)"
+
+    lattice_sign_page.QFileDialog = _MldsaSaveDialog
+    mldsa_previous_cwd = os.getcwd()
+    os.chdir(mldsa_dir)
+    mldsa_page = LatticeSignPage()
+    mldsa_page.move(-4200, 0)
+    mldsa_page.resize(1220, 1120)
+    mldsa_page.show()
+    process(app, 3)
+    try:
+        check("ML-DSA 页能渲染并打开", mldsa_page.isVisible())
+        check("ML-DSA 页默认 ML-DSA-65 且可选 44、65、87",
+              mldsa_page.algorithm.currentText() == "ML-DSA-65"
+              and [mldsa_page.algorithm.itemText(index)
+                   for index in range(mldsa_page.algorithm.count())]
+              == ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"])
+        check("ML-DSA 页有数字签名与验证签名两栏",
+              card_with_title(mldsa_page, "数字签名") is not None
+              and card_with_title(mldsa_page, "验证签名") is not None)
+        check("ML-DSA 页关键输入控件齐全",
+              all(isinstance(field, widgets.PathField) for field in (
+                  mldsa_page.private_field, mldsa_page.public_field,
+                  mldsa_page.sign_target_field, mldsa_page.verify_target_field,
+                  mldsa_page.signature_field))
+              and all(isinstance(area, widgets.TextArea) for area in (
+                  mldsa_page.sign_text, mldsa_page.verify_text,
+                  mldsa_page.signature_out, mldsa_page.signature_text)))
+        mldsa_buttons = [button.text() for button in mldsa_page.findChildren(QPushButton)]
+        check("ML-DSA 页关键按钮齐全",
+              mldsa_page.generate_button.text() == "生成密钥对并保存…"
+              and mldsa_page.sign_button.text() == "生成签名"
+              and mldsa_page.verify_button.text() == "验签"
+              and mldsa_page.save_button.text() == "保存签名到文件"
+              and "复制" in mldsa_buttons, mldsa_buttons)
+        check("ML-DSA 页初始显示 ML-DSA-65 公钥、私钥、签名长度",
+              all(token in mldsa_page.sizes_label.text()
+                  for token in ("ML-DSA-65", "公钥 1952 B", "私钥 4032 B", "签名 3309 B")),
+              mldsa_page.sizes_label.text())
+        check("ML-DSA 页初始耗时尚未运行", mldsa_page.timing_label.text() == "耗时：尚未运行")
+
+        if lattice_sign_page.PQC_AVAILABLE:
+            check("ML-DSA 页检测到 pqcrypto 并启用生成、签名、验签按钮",
+                  mldsa_page.generate_button.isEnabled()
+                  and mldsa_page.sign_button.isEnabled()
+                  and mldsa_page.verify_button.isEnabled())
+            ml_dsa_public = "demo.mldsapub"
+            ml_dsa_private = "demo.mldsask"
+            ml_dsa_signature_path = "demo.sign"
+            _MldsaSaveDialog.target = ml_dsa_public
+            mldsa_page._generate_keypair()
+            generated = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页现场生成密钥对并保存",
+                  generated and os.path.isfile(ml_dsa_public)
+                  and os.path.isfile(ml_dsa_private)
+                  and mldsa_page.public_field.path() == ml_dsa_public
+                  and mldsa_page.private_field.path() == ml_dsa_private,
+                  mldsa_page.sign_message.text())
+            ml_dsa_public_key = lattice_sign_page.mldsa.read_public_key(ml_dsa_public)
+            ml_dsa_private_key = lattice_sign_page.mldsa.read_private_key(ml_dsa_private)
+            with open(ml_dsa_public, "r", encoding="ascii") as stream:
+                ml_dsa_public_text = stream.read()
+            with open(ml_dsa_private, "r", encoding="ascii") as stream:
+                ml_dsa_private_text = stream.read()
+            check("ML-DSA 页生成的公私钥是带参数集头的文本文件",
+                  ml_dsa_public_text.startswith("-----BEGIN ML-DSA-65 PUBLIC KEY-----\n")
+                  and ml_dsa_private_text.startswith("-----BEGIN ML-DSA-65 PRIVATE KEY-----\n")
+                  and ml_dsa_public_key.algorithm == "ML-DSA-65"
+                  and ml_dsa_private_key.algorithm == "ML-DSA-65"
+                  and len(ml_dsa_public_key.key) == 1952
+                  and len(ml_dsa_private_key.key) == 4032)
+            check("ML-DSA 页显示密钥生成耗时与三段长度",
+                  "密钥生成" in mldsa_page.timing_label.text()
+                  and "ms" in mldsa_page.timing_label.text()
+                  and all(token in mldsa_page.sizes_label.text()
+                          for token in ("公钥 1952 B", "私钥 4032 B", "签名 3309 B")),
+                  (mldsa_page.timing_label.text(), mldsa_page.sizes_label.text()))
+            ml_dsa_message = "信安工具箱 ML-DSA 签名测试\n保留结尾换行"
+            mldsa_page.sign_text.setPlainText(ml_dsa_message)
+            mldsa_page._sign()
+            signed = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            ml_dsa_signature = mldsa_page.signature_out.toPlainText()
+            ml_dsa_raw = b""
+            try:
+                ml_dsa_raw = base64.b64decode(ml_dsa_signature, validate=True)
+            except ValueError:
+                pass
+            check("ML-DSA 页生成 Base64 签名并提示成功",
+                  signed and "签名成功" in mldsa_page.sign_message.text()
+                  and "ML-DSA-65" in mldsa_page.sign_message.text()
+                  and len(ml_dsa_raw) == 3309,
+                  (len(ml_dsa_signature), mldsa_page.sign_message.text()))
+            check("ML-DSA 页显示签名耗时",
+                  "签名" in mldsa_page.timing_label.text()
+                  and "ms" in mldsa_page.timing_label.text(),
+                  mldsa_page.timing_label.text())
+            check("ML-DSA 页签名成功后保存按钮可用", mldsa_page.save_button.isEnabled())
+            _MldsaSaveDialog.target = ml_dsa_signature_path
+            mldsa_page._save_signature()
+            process(app, 4)
+            with open(ml_dsa_signature_path, "r", encoding="ascii") as stream:
+                ml_dsa_saved = stream.read()
+            check("ML-DSA 保存按钮写出与界面一致的 Base64 .sign 文件",
+                  ml_dsa_saved == ml_dsa_signature and "\n" not in ml_dsa_saved
+                  and ml_dsa_saved.encode("ascii") == base64.b64encode(ml_dsa_raw),
+                  len(ml_dsa_saved))
+            check("ML-DSA 保存成功在页内提示已保存",
+                  "已保存" in mldsa_page.sign_message.text(),
+                  mldsa_page.sign_message.text())
+            wait(app, 1.8)
+            mldsa_page.signature_text.setPlainText(ml_dsa_signature)
+            mldsa_page.verify_text.setPlainText(ml_dsa_message)
+            mldsa_page._verify()
+            verified = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页粘贴 Base64 签名验签通过",
+                  verified and mldsa_page.verify_result.text() == "数字签名验证通过"
+                  and "ML-DSA-65" in mldsa_page.verify_message.text(),
+                  (mldsa_page.verify_result.text(), mldsa_page.verify_message.text()))
+            check("ML-DSA 页显示验签耗时与公钥、签名长度",
+                  "验签" in mldsa_page.timing_label.text()
+                  and "ms" in mldsa_page.timing_label.text()
+                  and "公钥 1952 B" in mldsa_page.sizes_label.text()
+                  and "签名 3309 B" in mldsa_page.sizes_label.text(),
+                  (mldsa_page.timing_label.text(), mldsa_page.sizes_label.text()))
+            path, painted = grab(app, mldsa_page, "57-lattice-mldsa")
+            check("ML-DSA 签名与验签结果页面截图非空白", painted, path)
+            mldsa_page._copy_signature()
+            process(app, 6)
+            check("ML-DSA 复制按钮把 Base64 签名写入剪贴板",
+                  QApplication.clipboard().text() == ml_dsa_signature
+                  and "已复制" in mldsa_page.sign_message.text(),
+                  mldsa_page.sign_message.text())
+            wait(app, 1.8)
+
+            mldsa_page.verify_text.setPlainText(ml_dsa_message[:-1])
+            mldsa_page._verify()
+            tampered = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页删掉待验文字结尾换行后显示未通过",
+                  tampered
+                  and mldsa_page.verify_result.text() == "数字签名验证未能通过"
+                  and "验签未通过" in mldsa_page.verify_message.text(),
+                  (mldsa_page.verify_result.text(), mldsa_page.verify_message.text()))
+
+            mldsa_page.verify_text.setPlainText(ml_dsa_message)
+            mldsa_page.signature_file_radio.setChecked(True)
+            process(app, 2)
+            check("ML-DSA 选择签名文件切换为 .sign 路径输入",
+                  mldsa_page.signature_field.isVisible()
+                  and not mldsa_page.signature_text.isVisible()
+                  and "*.sign" in mldsa_page.signature_field.file_filter)
+            mldsa_page.signature_field.set_path(ml_dsa_signature_path)
+            mldsa_page._verify()
+            verified_from_file = wait_until(
+                app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页从 .sign 文件读取签名并验签通过",
+                  verified_from_file
+                  and mldsa_page.verify_result.text() == "数字签名验证通过",
+                  (mldsa_page.verify_result.text(), mldsa_page.verify_message.text()))
+
+            ml_dsa_source = "message.bin"
+            with open(ml_dsa_source, "wb") as stream:
+                stream.write(b"ML-DSA \xe4\xbf\xa1\xe5\xae\x89 file \x00\xff\r\n")
+            mldsa_page.sign_file_radio.setChecked(True)
+            mldsa_page.verify_file_radio.setChecked(True)
+            process(app, 2)
+            check("ML-DSA 页签文字/文件与验证文字/文件模式可以切换",
+                  mldsa_page.sign_target_field.isVisible()
+                  and not mldsa_page.sign_text.isVisible()
+                  and mldsa_page.verify_target_field.isVisible()
+                  and not mldsa_page.verify_text.isVisible())
+            mldsa_page.sign_target_field.set_path(ml_dsa_source)
+            check("ML-DSA 文件签名默认建议 <原文件名>.sign",
+                  mldsa_page._suggested_signature_path()
+                  == ml_dsa_source + lattice_sign_page.mldsa.SIGN_SUFFIX)
+            mldsa_page._sign()
+            file_signed = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            file_signature = mldsa_page.signature_out.toPlainText()
+            check("ML-DSA 页签名文件并显示 Base64 签名",
+                  file_signed and "签名成功" in mldsa_page.sign_message.text()
+                  and len(base64.b64decode(file_signature, validate=True)) == 3309,
+                  mldsa_page.sign_message.text())
+            check("ML-DSA 文件签完不会自动写出 .sign",
+                  not os.path.exists(ml_dsa_source
+                                     + lattice_sign_page.mldsa.SIGN_SUFFIX))
+            mldsa_page.signature_text_radio.setChecked(True)
+            mldsa_page.signature_text.setPlainText(file_signature)
+            mldsa_page.verify_target_field.set_path(ml_dsa_source)
+            mldsa_page._verify()
+            file_verified = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页对文件签名再验签通过",
+                  file_verified
+                  and mldsa_page.verify_result.text() == "数字签名验证通过",
+                  (mldsa_page.verify_result.text(), mldsa_page.verify_message.text()))
+            with open(ml_dsa_source, "ab") as stream:
+                stream.write(b"!")
+            mldsa_page._verify()
+            file_tampered = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页文件改一字节后验签未通过",
+                  file_tampered
+                  and mldsa_page.verify_result.text() == "数字签名验证未能通过",
+                  (mldsa_page.verify_result.text(), mldsa_page.verify_message.text()))
+            mldsa_page._reset_verify()
+            process(app, 2)
+            check("ML-DSA 重置验签清空输入并回到等待验签",
+                  mldsa_page.verify_result.text() == "等待验签"
+                  and not mldsa_page.signature_text.toPlainText()
+                  and not mldsa_page.signature_field.path()
+                  and not mldsa_page.verify_target_field.path())
+        else:
+            check("ML-DSA 缺 pqcrypto 时生成、签名、验签按钮禁用",
+                  not mldsa_page.generate_button.isEnabled()
+                  and not mldsa_page.sign_button.isEnabled()
+                  and not mldsa_page.verify_button.isEnabled())
+    finally:
+        lattice_sign_page.QFileDialog = mldsa_save_dialog
+        mldsa_page.close()
+        os.chdir(mldsa_previous_cwd)
+        shutil.rmtree(mldsa_dir, ignore_errors=True)
+
+    lattice_original_import = builtins.__import__
+
+    def blocked_lattice_import(name, *args, **kwargs):
+        if name == "pqcrypto" or name.startswith("pqcrypto."):
+            raise ImportError("模拟未安装 pqcrypto")
+        return lattice_original_import(name, *args, **kwargs)
+
+    builtins.__import__ = blocked_lattice_import
+    degraded_lattice = None
+    try:
+        importlib.reload(lattice_sign_page)
+        degraded_lattice = lattice_sign_page.LatticeSignPage()
+        degraded_lattice.move(-4200, 0)
+        degraded_lattice.resize(1100, 800)
+        degraded_lattice.show()
+        process(app, 3)
+        check("没有 pqcrypto 时 ML-DSA 页仍能打开", degraded_lattice.isVisible())
+        check("没有 pqcrypto 时 ML-DSA 页禁用生成、签名、验签、保存按钮与参数选择",
+              not degraded_lattice.generate_button.isEnabled()
+              and not degraded_lattice.sign_button.isEnabled()
+              and not degraded_lattice.verify_button.isEnabled()
+              and not degraded_lattice.save_button.isEnabled()
+              and not degraded_lattice.algorithm.isEnabled())
+        mldsa_note = degraded_lattice.dependency_note.text()
+        check("没有 pqcrypto 时 ML-DSA 页给出中文依赖提示",
+              "pqcrypto" in mldsa_note and "未安装" in mldsa_note
+              and "禁用" in mldsa_note and "pip install pqcrypto" in mldsa_note
+              and any("\u4e00" <= char <= "\u9fff" for char in mldsa_note),
+              mldsa_note)
+    finally:
+        builtins.__import__ = lattice_original_import
+        if degraded_lattice is not None:
+            degraded_lattice.close()
+        importlib.reload(lattice_sign_page)
+    check("ML-DSA 缺库模拟结束后页面重新检测到 pqcrypto",
+          lattice_sign_page.PQC_AVAILABLE)
+
     # 勾选、单选选中态：白勾与白点必须真的画出来
     toggles = QWidget()
     toggles.setStyleSheet("background: #FFFFFF;")
@@ -1074,6 +1856,66 @@ def main():
     path, painted = grab(app, toggles, "16-checkbox-radio-checked")
     check("勾选框选中态截图非空白", painted, path)
     toggles.close()
+
+    # RSA 创建密钥对页：自定义上限 4096，保存卡片在密钥内容上方
+    rsa_key_page = RsaKeyPage()
+    rsa_key_page.move(-4200, 0)
+    rsa_key_page.resize(1100, 1200)
+    rsa_key_page.show()
+    process(app, 3)
+    rsa_presets = [rsa_key_page.bits.itemText(i) for i in range(rsa_key_page.bits.count())]
+    check("RSA 密钥长度预设保留 1024/2048/3072/4096",
+          rsa_presets[:4] == ["1024", "2048", "3072", "4096"]
+          and rsa_presets[-1] == "自定义", rsa_presets)
+    check("RSA 自定义位数上限是 4096 位",
+          rsa_key_page.custom_bits.minimum() == 1024
+          and rsa_key_page.custom_bits.maximum() == 4096,
+          (rsa_key_page.custom_bits.minimum(), rsa_key_page.custom_bits.maximum()))
+    rsa_key_page.bits.setCurrentText("自定义")
+    rsa_key_page.custom_bits.setValue(5000)
+    check("RSA 自定义位数超过 4096 会被拒绝",
+          rsa_key_page.custom_bits.value() <= 4096
+          and rsa_key_page._selected_bits() <= 4096,
+          rsa_key_page.custom_bits.value())
+    rsa_key_page.custom_bits.lineEdit().setText("5000")
+    process(app, 3)
+    check("RSA 自定义位数超过 4096 有页内提示",
+          "最多 4096 位" in rsa_key_page.status.text(), rsa_key_page.status.text())
+    rsa_save_card = card_with_title(rsa_key_page, "保存到文件")
+    rsa_content_card = card_with_title(rsa_key_page, "密钥内容")
+    check("RSA 创建页保存卡片排在密钥内容上方",
+          rsa_save_card is not None and rsa_content_card is not None
+          and rsa_save_card.geometry().top() < rsa_content_card.geometry().top(),
+          None if rsa_save_card is None or rsa_content_card is None else
+          (rsa_save_card.geometry().top(), rsa_content_card.geometry().top()))
+    path, painted = grab(app, rsa_key_page, "64-rsa-key-limits-save-first")
+    check("RSA 创建页限制与顺序截图非空白", painted, path)
+    rsa_key_page.close()
+
+    # ECC 创建密钥对页：曲线固定显示，保存卡片在密钥内容上方
+    ecc_key_page = EccKeyPage()
+    ecc_key_page.move(-4200, 0)
+    ecc_key_page.resize(1100, 1000)
+    ecc_key_page.show()
+    process(app, 3)
+    check("ECC 创建页曲线不再提供下拉选择",
+          not ecc_key_page.findChildren(QComboBox)
+          and isinstance(ecc_key_page.curve, QLabel)
+          and ecc_key_page.curve.text() == "SECP256K1",
+          [combo.currentText() for combo in ecc_key_page.findChildren(QComboBox)])
+    check("ECC 创建页仍固定生成 SECP256K1 密钥对",
+          ecc_key_page.pair is not None and ecc_key_page.pair.curve == "SECP256K1",
+          None if ecc_key_page.pair is None else ecc_key_page.pair.curve)
+    ecc_save_card = card_with_title(ecc_key_page, "保存到文件")
+    ecc_content_card = card_with_title(ecc_key_page, "密钥内容")
+    check("ECC 创建页保存卡片排在密钥内容上方",
+          ecc_save_card is not None and ecc_content_card is not None
+          and ecc_save_card.geometry().top() < ecc_content_card.geometry().top(),
+          None if ecc_save_card is None or ecc_content_card is None else
+          (ecc_save_card.geometry().top(), ecc_content_card.geometry().top()))
+    path, painted = grab(app, ecc_key_page, "65-ecc-key-static-curve-save-first")
+    check("ECC 创建页曲线与顺序截图非空白", painted, path)
+    ecc_key_page.close()
 
     # RSA 签名页：把签名结果另存为 .sign
     sign_page = RsaSignPage()
@@ -1130,6 +1972,46 @@ def main():
           and save_toast.text() == "已保存")
     path, painted = grab(app, sign_page, "17-rsa-sign-save")
     check("签名页截图非空白", painted, path)
+
+    rsa_pair = rsa.generate_key_pair(1024)
+    rsa_private_path = os.path.join(tempfile.gettempdir(),
+                                    "rsa-sign-key-%d.pem" % int(time.time()))
+    with open(rsa_private_path, "wb") as stream:
+        stream.write(rsa_pair.private_pem)
+    rsa_sign_file = os.path.join(tempfile.gettempdir(),
+                                 "rsa-sign-no-write-%d.txt" % int(time.time()))
+    with open(rsa_sign_file, "w", encoding="utf-8") as stream:
+        stream.write("rsa no auto save")
+    if os.path.exists(rsa_sign_file + rsa.SIGN_SUFFIX):
+        os.remove(rsa_sign_file + rsa.SIGN_SUFFIX)
+    sign_page.private_field.set_path(rsa_private_path)
+    sign_page.password.clear()
+    sign_page.sign_file_radio.setChecked(True)
+    sign_page.sign_target_field.set_path(rsa_sign_file)
+    sign_page._sign()
+    wait(app, 3.0)
+    process(app, 3)
+    rsa_file_signature = sign_page.signature_out.toPlainText()
+    check("RSA 文件签名不再自动写 .sign",
+          bool(rsa_file_signature)
+          and not os.path.exists(rsa_sign_file + rsa.SIGN_SUFFIX),
+          sign_page.sign_message.text())
+    check("RSA 文件签名结果仍可验签",
+          bool(rsa_file_signature)
+          and rsa.verify_file(rsa_sign_file, rsa_file_signature, rsa_pair.public_pem),
+          sign_page.sign_message.text())
+    path, painted = grab(app, sign_page, "66-rsa-sign-file-no-write")
+    check("RSA 文件签名不落盘截图非空白", painted, path)
+    sign_page.sign_word_radio.setChecked(True)
+    sign_page.sign_text.setPlainText("RSA 文字签名也不自动保存")
+    sign_page._sign()
+    wait(app, 3.0)
+    process(app, 3)
+    check("RSA 文字签名成功且结果可验签",
+          bool(sign_page.signature_out.toPlainText())
+          and rsa.verify_text("RSA 文字签名也不自动保存",
+                              sign_page.signature_out.toPlainText(), rsa_pair.public_pem),
+          sign_page.sign_message.text())
     sign_page.close()
 
     # ECC 签名页：把签名结果另存为 .sign
@@ -1185,6 +2067,46 @@ def main():
           ecc_toast is not None and ecc_toast.isVisible() and ecc_toast.text() == "已保存")
     path, painted = grab(app, ecc_sign, "19-ecc-sign-save")
     check("ECC 签名页截图非空白", painted, path)
+
+    ecc_pair = ecc.generate_key_pair()
+    ecc_private_path = os.path.join(tempfile.gettempdir(),
+                                    "ecc-sign-key-%d.pem" % int(time.time()))
+    with open(ecc_private_path, "wb") as stream:
+        stream.write(ecc_pair.private_pem)
+    ecc_sign_file = os.path.join(tempfile.gettempdir(),
+                                 "ecc-sign-no-write-%d.txt" % int(time.time()))
+    with open(ecc_sign_file, "w", encoding="utf-8") as stream:
+        stream.write("ecc no auto save")
+    if os.path.exists(ecc_sign_file + ecc.SIGN_SUFFIX):
+        os.remove(ecc_sign_file + ecc.SIGN_SUFFIX)
+    ecc_sign.private_field.set_path(ecc_private_path)
+    ecc_sign.password.clear()
+    ecc_sign.sign_file_radio.setChecked(True)
+    ecc_sign.sign_target_field.set_path(ecc_sign_file)
+    ecc_sign._sign()
+    wait(app, 3.0)
+    process(app, 3)
+    ecc_file_signature = ecc_sign.signature_out.toPlainText()
+    check("ECC 文件签名不再自动写 .sign",
+          bool(ecc_file_signature)
+          and not os.path.exists(ecc_sign_file + ecc.SIGN_SUFFIX),
+          ecc_sign.sign_message.text())
+    check("ECC 文件签名结果仍可验签",
+          bool(ecc_file_signature)
+          and ecc.verify_file(ecc_sign_file, ecc_file_signature, ecc_pair.public_pem),
+          ecc_sign.sign_message.text())
+    path, painted = grab(app, ecc_sign, "67-ecc-sign-file-no-write")
+    check("ECC 文件签名不落盘截图非空白", painted, path)
+    ecc_sign.sign_word_radio.setChecked(True)
+    ecc_sign.sign_text.setPlainText("ECC 文字签名也不自动保存")
+    ecc_sign._sign()
+    wait(app, 3.0)
+    process(app, 3)
+    check("ECC 文字签名成功且结果可验签",
+          bool(ecc_sign.signature_out.toPlainText())
+          and ecc.verify_text("ECC 文字签名也不自动保存",
+                              ecc_sign.signature_out.toPlainText(), ecc_pair.public_pem),
+          ecc_sign.sign_message.text())
     ecc_sign.close()
 
     # 门限签名页：文字/文件两种模式，以及把 130 位签名另存为 .sign
@@ -1212,6 +2134,35 @@ def main():
     check("门限签名页有「保存签名到文件」按钮",
           hasattr(tss_sign, "save_button")
           and tss_sign.save_button.text() == "保存签名到文件")
+    check("门限验签有「输入数字签名 / 选择签名文件」二选一且默认文字输入",
+          hasattr(tss_sign, "signature_text_radio")
+          and tss_sign.signature_text_radio.text() == "输入数字签名"
+          and tss_sign.signature_file_radio.text() == "选择签名文件"
+          and tss_sign.signature_text_radio.isChecked()
+          and not tss_sign.signature_file_radio.isChecked()
+          and tss_sign.signature_input.isVisible()
+          and not tss_sign.signature_field.isVisible())
+    check("门限验签保留签名文本框与只能选 .sign 的 PathField 文件框",
+          isinstance(tss_sign.signature_field, widgets.PathField)
+          and "*.sign" in tss_sign.signature_field.file_filter
+          and hasattr(tss_sign, "signature_input"))
+    tss_sign.signature_file_radio.setChecked(True)
+    process(app)
+    check("门限验签切到选择签名文件后隐藏文字框并显示文件框",
+          tss_sign.signature_file_radio.isChecked()
+          and not tss_sign.signature_text_radio.isChecked()
+          and tss_sign.signature_field.isVisible()
+          and not tss_sign.signature_input.isVisible())
+    tss_sign.signature_text_radio.setChecked(True)
+    process(app)
+    check("门限验签切回输入数字签名后恢复文字框并隐藏文件框",
+          tss_sign.signature_text_radio.isChecked()
+          and tss_sign.signature_input.isVisible()
+          and not tss_sign.signature_field.isVisible())
+    check("门限验签签名框提示粘贴 130 个十六进制字符",
+          "130" in tss_sign.signature_input.placeholderText()
+          and "十六进制" in tss_sign.signature_input.placeholderText(),
+          tss_sign.signature_input.placeholderText())
 
     tss_group = threshold.generate_dealer_key(3, 5)
     threshold.remember_group(tss_group)
@@ -1289,6 +2240,86 @@ def main():
           tss_sign.verify_result.text() == "数字签名验证通过", tss_sign.verify_result.text())
     path, painted = grab(app, tss_sign, "44-tss-sign-file")
     check("门限文件签名截图非空白", painted, path)
+    path, painted = grab(app, tss_sign, "68-tss-verify-text-only")
+    check("门限验签只有签名文本框截图非空白", painted, path)
+
+    tss_real_signature = tss_sign.signature_edit.text()
+    tss_real_signature_path = tss_source + ".sign"
+    threshold.save_signature(tss_real_signature_path, tss_real_signature)
+    tss_sign.signature_file_radio.setChecked(True)
+    tss_sign.signature_field.set_path(tss_real_signature_path)
+    tss_sign.signature_input.clear()
+    process(app)
+    tss_sign._verify()
+    wait(app, 2.0)
+    process(app, 3)
+    check("门限验签选择保存的 .sign 文件后验签通过（文字框已清空）",
+          tss_sign.signature_file_radio.isChecked()
+          and tss_sign.signature_input.toPlainText() == ""
+          and tss_sign.verify_result.text() == "数字签名验证通过"
+          and "文件的 SHA-384 摘要一致" in tss_sign.verify_message.text(),
+          (tss_sign.verify_result.text(), tss_sign.verify_message.text()))
+    path, painted = grab(app, tss_sign, "44b-tss-sign-signature-file")
+    check("门限验签选择签名文件截图非空白", painted, path)
+
+    tss_padded_signature_path = os.path.join(
+        tempfile.gettempdir(), "tss-padded-%d.sign" % int(time.time()))
+    with open(tss_padded_signature_path, "w", encoding="utf-8", newline="") as stream:
+        stream.write("\r\n  " + tss_real_signature.upper() + " \t\n\n")
+    tss_sign.signature_field.set_path(tss_padded_signature_path)
+    tss_sign._verify()
+    wait(app, 2.0)
+    process(app, 3)
+    check("门限验签 .sign 文件允许首尾换行与空白、大小写十六进制",
+          tss_sign.verify_result.text() == "数字签名验证通过",
+          (tss_sign.verify_result.text(), tss_sign.verify_message.text()))
+
+    tss_bad_signature_path = os.path.join(
+        tempfile.gettempdir(), "tss-bad-%d.sign" % int(time.time()))
+    with open(tss_bad_signature_path, "w", encoding="utf-8", newline="") as stream:
+        stream.write("ab" * 64 + "\n")
+    tss_sign.signature_field.set_path(tss_bad_signature_path)
+    tss_sign._verify()
+    process(app)
+    check("门限验签 .sign 文件不足 130 位时页内提示未完成且不执行验签",
+          tss_sign.verify_result.text() == "验签未完成"
+          and "验签失败" in tss_sign.verify_message.text()
+          and "130" in tss_sign.verify_message.text(),
+          (tss_sign.verify_result.text(), tss_sign.verify_message.text()))
+    with open(tss_bad_signature_path, "w", encoding="utf-8", newline="") as stream:
+        stream.write("zz" * 65)
+    tss_sign._verify()
+    process(app)
+    check("门限验签 .sign 文件含非十六进制字符时页内提示",
+          tss_sign.verify_result.text() == "验签未完成"
+          and "非十六进制" in tss_sign.verify_message.text(),
+          (tss_sign.verify_result.text(), tss_sign.verify_message.text()))
+    tss_sign.signature_field.set_path("")
+    tss_sign._verify()
+    process(app)
+    check("门限验签选择签名文件模式但未选文件时页内提示",
+          tss_sign.verify_result.text() == "验签未完成"
+          and "请先选择签名文件" in tss_sign.verify_message.text(),
+          (tss_sign.verify_result.text(), tss_sign.verify_message.text()))
+
+    tss_sign.signature_text_radio.setChecked(True)
+    process(app)
+    tss_sign.signature_input.setPlainText(tss_real_signature)
+    tss_sign._verify()
+    wait(app, 2.0)
+    process(app, 3)
+    check("门限验签保留的文字签名输入仍可验签通过",
+          tss_sign.signature_text_radio.isChecked()
+          and tss_sign.signature_input.isVisible()
+          and tss_sign.verify_result.text() == "数字签名验证通过",
+          (tss_sign.verify_result.text(), tss_sign.verify_message.text()))
+    tss_sign._reset_verify()
+    process(app)
+    check("门限验签重置会清空签名文件路径与签名结果",
+          tss_sign.signature_field.path() == ""
+          and tss_sign.signature_input.toPlainText() == ""
+          and tss_sign.verify_result.text() == "等待验签",
+          (tss_sign.signature_field.path(), tss_sign.verify_result.text()))
     tss_sign.close()
     threshold.session["group"] = None
 
@@ -1398,6 +2429,7 @@ def main():
         ("AES 文件页", "aes-file", AesFilePage(), "encrypt_button", "decrypt_button"),
         ("RSA 文件页", "rsa-file", RsaFilePage(), "encrypt_button", "decrypt_button"),
         ("ECC 文件页", "ecc-file", EccFilePage(), "encrypt_button", "decrypt_button"),
+        ("LWE 文件页", "lwe-file", LweFilePage(), "encrypt_button", "decrypt_button"),
         ("zip 隐写页", "stego-zip", StegoZipPage(), "hide_button", "extract_button"),
     )
     for name, key, page, left_name, right_name in layout_pages:
@@ -1423,6 +2455,134 @@ def main():
                   (left_pos, right_pos, left_card.width(), right_card.width(),
                    bar.maximum(), bar.isVisible()))
         page.close()
+
+    # 解密结果操作：AES/RSA/ECC/LWE 文件页共用「打开结果所在文件夹」与「阅后即焚」
+    burn_root = tempfile.mkdtemp(prefix="decrypt-burn-smoke-")
+    burn_source = os.path.join(burn_root, "payload.bin")
+    burn_payload = b"decrypt-burn-payload " * 200
+    with open(burn_source, "wb") as stream:
+        stream.write(burn_payload)
+
+    aes_key_path = os.path.join(burn_root, "burn.aes")
+    aes.save_key(aes_key_path, b"0123456789abcdef")
+    rsa_pair = rsa.generate_key_pair(1024)
+    rsa_public_path = os.path.join(burn_root, "rsa_public.pem")
+    rsa_private_path = os.path.join(burn_root, "rsa_private.pem")
+    rsa.save_key(rsa_public_path, rsa_pair.public_pem)
+    rsa.save_key(rsa_private_path, rsa_pair.private_pem)
+    ecc_pair = ecc.generate_key_pair()
+    ecc_public_path = os.path.join(burn_root, "ecc_public.pem")
+    ecc_private_path = os.path.join(burn_root, "ecc_private.pem")
+    ecc.save_key(ecc_public_path, ecc_pair.public_pem)
+    ecc.save_key(ecc_private_path, ecc_pair.private_pem)
+
+    def exercise_decrypt_burn(name, page, encrypted_path):
+        page.move(-4200, 0)
+        page.resize(1220, 900)
+        page.show()
+        process(app, 3)
+        page.enc_target.file_field.set_path(burn_source)
+        page._encrypt()
+        wait(app, 5.0)
+        process(app, 3)
+        check("%s 页加密出密文" % name, os.path.isfile(encrypted_path), encrypted_path)
+        page.dec_target.file_field.set_path(encrypted_path)
+        page._decrypt()
+        wait(app, 5.0)
+        process(app, 3)
+        check("%s 页有「打开结果所在文件夹」与「阅后即焚」按钮" % name,
+              page.open_button.text() == "打开结果所在文件夹"
+              and page.burn_button.text() == "阅后即焚"
+              and page.open_button.isEnabled() and page.burn_button.isEnabled(),
+              (page.open_button.text(), page.burn_button.text(),
+               page.open_button.isEnabled(), page.burn_button.isEnabled()))
+        files = list(page.decrypt_actions._plain_files)
+        restored = files[0] if files else ""
+        same = False
+        if restored and os.path.isfile(restored):
+            with open(restored, "rb") as stream:
+                same = stream.read() == burn_payload
+        check("%s 页解密结果逐字节一致" % name, len(files) == 1 and same,
+              (files, same))
+        page._burn()
+        process(app, 2)
+        check("%s 页阅后即焚只删除本次明文" % name,
+              bool(restored) and not os.path.exists(restored)
+              and os.path.isfile(encrypted_path)
+              and "已销毁 1 个刚解密的明文" in page.dec_status.text()
+              and page.decrypt_actions._plain_files == []
+              and not page.burn_button.isEnabled(),
+              (restored, page.dec_status.text()))
+        page._burn()
+        check("%s 页销毁后重复点击不会二次删除" % name,
+              "没有可销毁的文件" in page.dec_status.text(),
+              page.dec_status.text())
+        page.close()
+
+    aes_action = AesFilePage()
+    aes_action.keys.key_field.set_path(aes_key_path)
+    exercise_decrypt_burn(
+        "AES 文件", aes_action,
+        os.path.splitext(burn_source)[0] + aes.ENCRYPT_TAG + os.path.splitext(burn_source)[1])
+    rsa_action = RsaFilePage()
+    rsa_action.public_field.set_path(rsa_public_path)
+    rsa_action.private_field.set_path(rsa_private_path)
+    exercise_decrypt_burn(
+        "RSA 文件", rsa_action,
+        os.path.splitext(burn_source)[0] + rsa.ENCRYPT_TAG + os.path.splitext(burn_source)[1])
+    ecc_action = EccFilePage()
+    ecc_action.public_field.set_path(ecc_public_path)
+    ecc_action.private_field.set_path(ecc_private_path)
+    exercise_decrypt_burn(
+        "ECC 文件", ecc_action,
+        os.path.splitext(burn_source)[0] + ecc.ENCRYPT_TAG + os.path.splitext(burn_source)[1])
+
+    lwe_action = LweFilePage()
+    lwe_action.pub_field.set_path(pub_path)
+    lwe_action.sec_field.set_path(sec_path)
+    lwe_action._load_public()
+    lwe_action._load_secret()
+    exercise_decrypt_burn("LWE 文件", lwe_action, burn_source + ".lwefile")
+
+    lwe_folder_action = LweFilePage()
+    lwe_folder_action.pub_field.set_path(pub_path)
+    lwe_folder_action.sec_field.set_path(sec_path)
+    lwe_folder_action._load_public()
+    lwe_folder_action._load_secret()
+    lwe_folder_action.move(-4200, 0)
+    lwe_folder_action.resize(1220, 900)
+    lwe_folder_action.show()
+    process(app, 3)
+    lwe_folder_root = os.path.join(burn_root, "folder")
+    os.makedirs(lwe_folder_root)
+    with open(os.path.join(lwe_folder_root, "one.txt"), "wb") as stream:
+        stream.write(b"folder burn")
+    lwe_folder_action.enc_target.folder_radio.setChecked(True)
+    lwe_folder_action.enc_target.folder_field.set_path(lwe_folder_root)
+    lwe_folder_action._encrypt()
+    wait(app, 5.0)
+    process(app, 3)
+    lwe_encrypted_folder = os.path.join(lwe_folder_root, "LWE_Encrypted")
+    lwe_folder_action.dec_target.folder_radio.setChecked(True)
+    lwe_folder_action.dec_target.folder_field.set_path(lwe_encrypted_folder)
+    lwe_folder_action._decrypt()
+    wait(app, 5.0)
+    process(app, 3)
+    lwe_restored_folder = os.path.join(lwe_encrypted_folder, "LWE_Decrypted")
+    check("LWE 文件页文件夹解密结果可整体阅后即焚",
+          lwe_folder_action.decrypt_actions._result is not None
+          and lwe_folder_action.decrypt_actions._result["mode"] == "folder"
+          and os.path.isfile(os.path.join(lwe_restored_folder,
+                                          "one_LWE_Decrypted.txt")),
+          lwe_folder_action.decrypt_actions._result)
+    lwe_folder_action._burn()
+    process(app, 2)
+    check("LWE 文件页文件夹阅后即焚删明文并移除空目录",
+          not os.path.exists(lwe_restored_folder)
+          and os.path.isdir(lwe_encrypted_folder)
+          and "已销毁 1 个刚解密的明文" in lwe_folder_action.dec_status.text(),
+          (lwe_restored_folder, lwe_folder_action.dec_status.text()))
+    lwe_folder_action.close()
 
     # 私钥设置口令页：确认新口令、两次不一致不执行、去除不检查确认
     for name, key, page in (
@@ -1470,6 +2630,30 @@ def main():
               (password_pos, encoding_pos))
         path, painted = grab(app, page, "63-%s-word-encoding-row" % key)
         check("%s 文字页密文编码行截图非空白" % name, painted, path)
+        page.close()
+
+    # 五个文件页：百分比模式把裸数字补成 %，KB 模式保留裸数字
+    for name, page, module in (
+            ("AES", AesFilePage(), aes),
+            ("RSA", RsaFilePage(), rsa),
+            ("ECC", EccFilePage(), ecc),
+            ("LWE", LweFilePage(), lattice),
+            ("TSS", TssFilePage(), threshold)):
+        page.zebra_unit.setCurrentIndex(0)
+        page.zebra_begin.setText("0")
+        page.zebra_end.setText("100")
+        page.zebra_width.setText("11")
+        page.zebra_number.setText("31")
+        percent_params = page._zebra_params()
+        check("%s 文件页百分比模式把 0/100 补成 0%%/100%%" % name,
+              percent_params == module.ZebraParams("0%", 11, 31, "100%"),
+              percent_params)
+        page.zebra_unit.setCurrentIndex(1)
+        page.zebra_begin.setText("0")
+        page.zebra_end.setText("100")
+        kb_params = page._zebra_params()
+        check("%s 文件页绝对值（KB）模式保留裸数字" % name,
+              kb_params == module.ZebraParams("0", 11, 31, "100"), kb_params)
         page.close()
 
     # 登录窗口

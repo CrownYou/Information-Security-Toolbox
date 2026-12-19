@@ -857,11 +857,16 @@ def read_signature(path):
     return text
 
 
-def sign_file(path, private_pem, password="", out_path=None):
-    """对文件做 SHA-384 摘要并签名，默认把 Base64 签名写到 <文件名>.sign。"""
+def signature_for_file(path, private_pem, password=""):
+    """对文件做 SHA-384 摘要并签名，返回 Base64 签名，不写文件。"""
     hasher = _file_hasher(path)
     key = load_private(private_pem, password)
-    signature = base64.b64encode(PKCS1_signature.new(key).sign(hasher)).decode("ascii")
+    return base64.b64encode(PKCS1_signature.new(key).sign(hasher)).decode("ascii")
+
+
+def sign_file(path, private_pem, password="", out_path=None):
+    """对文件做 SHA-384 摘要并签名，默认把 Base64 签名写到 <文件名>.sign。"""
+    signature = signature_for_file(path, private_pem, password)
     target = out_path or signature_path(path)
     folder = os.path.dirname(os.path.abspath(target))
     if folder and not os.path.isdir(folder):

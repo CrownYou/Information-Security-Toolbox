@@ -125,9 +125,19 @@ class TssSignPage(PageBase):
         right.add(self.verify_file_field)
 
         right.add(muted("签名（130 个十六进制字符，r + z）"))
+        self.signature_text_radio = QRadioButton("输入数字签名")
+        self.signature_file_radio = QRadioButton("选择签名文件")
+        self.signature_text_radio.setChecked(True)
+        right.add(_radio_row(self.signature_text_radio, self.signature_file_radio))
+
         self.signature_input = TextArea(80)
-        self.signature_input.setPlaceholderText("粘贴完整的 r+z 签名")
+        self.signature_input.setPlaceholderText("粘贴 130 个十六进制字符的完整 r+z 签名")
         right.add(self.signature_input)
+
+        self.signature_field = PathField("签名文件",
+                                         file_filter="门限签名 (*.sign);;所有文件 (*.*)")
+        self.signature_field.setVisible(False)
+        right.add(self.signature_field)
 
         right.add(muted("组公钥"))
         self.pub_edit = QLineEdit()
@@ -144,16 +154,20 @@ class TssSignPage(PageBase):
         right.add(self.verify_result)
         self.verify_message = self._message_label()
         right.add(self.verify_message)
-        right.add(hint("签名被改动、消息被改动或组公钥不对，都会判定为未通过；"
-                       "签名可以来自左侧，也可以粘贴别人发来的完整 r+z。"
+        right.add(hint("数字签名可粘贴 130 个十六进制字符（r+z），也可选择保存签名时写出的 "
+                       ".sign 文件；文件里允许首尾空白与换行，读取后同样校验 130 位十六进制。"
+                       "选「选择签名文件」时可以直接选原文件旁边的 <文件名>.sign。"
+                       "签名被改动、消息被改动或组公钥不对，都会判定为未通过。"
                        "「验证文件」对同一文件按 8 MiB 分块重算 SHA-384 再验签，"
                        "文件改动一个字节就会失败。"))
 
         self.sign_file_radio.toggled.connect(self._sync_sign_target)
         self.verify_file_radio.toggled.connect(self._sync_verify_target)
+        self.signature_file_radio.toggled.connect(self._sync_signature_source)
         self._sync_public()
         self._sync_sign_target()
         self._sync_verify_target()
+        self._sync_signature_source()
 
     # ───────────── 界面状态 ─────────────
 
@@ -181,6 +195,11 @@ class TssSignPage(PageBase):
         file_mode = self.verify_file_radio.isChecked()
         self.verify_message_input.setVisible(not file_mode)
         self.verify_file_field.setVisible(file_mode)
+
+    def _sync_signature_source(self, *_):
+        file_mode = self.signature_file_radio.isChecked()
+        self.signature_input.setVisible(not file_mode)
+        self.signature_field.setVisible(file_mode)
 
     def _set_busy(self, busy, action=None):
         for button in (self.sign_button, self.verify_button):
@@ -303,15 +322,25 @@ class TssSignPage(PageBase):
 
     # ───────────── 验签 ─────────────
 
+    def _signature_text(self):
+        if self.signature_file_radio.isChecked():
+            path = self.signature_field.path()
+            if not path:
+                raise ValueError("请先选择签名文件")
+            if not os.path.isfile(path):
+                raise ValueError("签名文件不存在：%s" % path)
+            return tss.read_signature(path)
+        return "".join(self.signature_input.toPlainText().split()).lower()
+
     def _verify(self):
         self._say(self.verify_message, "")
         public_key = self.pub_edit.text().strip().lower()
-        signature = "".join(self.signature_input.toPlainText().split()).lower()
         if not public_key:
             self._say(self.verify_message, "验签失败：请填写组公钥，或使用上方份额取得组公钥",
                       C.danger)
             return
         try:
+            signature = self._signature_text()
             tss.split_signature(signature)
         except ValueError as exc:
             self.verify_result.setText("验签未完成")
@@ -381,6 +410,7 @@ class TssSignPage(PageBase):
         self.verify_message_input.clear()
         self.verify_file_field.set_path("")
         self.signature_input.clear()
+        self.signature_field.set_path("")
         self.verify_result.setText("等待验签")
         self.verify_result.setStyleSheet("color: %s;" % C.text_muted)
         self._say(self.verify_message, "")

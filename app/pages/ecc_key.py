@@ -3,7 +3,7 @@
 import os
 
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
 )
 
 from app.core import ecc
@@ -74,9 +74,8 @@ class EccKeyPage(PageBase):
         setup = Card("曲线与生成")
         self.add_widget(setup)
 
-        self.curve = QComboBox()
-        self.curve.addItems(list(ecc.CURVES))
-        setup.add(_labeled_row("曲线", self.curve))
+        self.curve = QLabel(ecc.DEFAULT_CURVE)
+        setup.add(_labeled_row("曲线（固定）", self.curve))
 
         setup.add(_button_row(make_button("生成新密钥对", "primary", self._generate)))
         self.status = QLabel("")
@@ -85,19 +84,6 @@ class EccKeyPage(PageBase):
         setup.add(hint("原版只提供 SECP256K1，兼顾安全性、速度和兼容性。原版生成的私钥本体固定带 "
                        "\"1234\" 口令（OpenSSL 的 Proc-Type 头部），这里保持一致，原版可以直接读；"
                        "要再加自己的口令，请用「ECC 私钥设置密码」页。"))
-
-        content = Card("密钥内容")
-        self.add_widget(content)
-        self.public_view = TextArea(200, read_only=True)
-        self.private_view = TextArea(200, read_only=True)
-        content_row = QHBoxLayout()
-        content_row.setSpacing(SPACE["md"])
-        content_row.addWidget(_labeled_area("公钥（PEM）", self.public_view, self._copy_public), 1)
-        content_row.addWidget(_labeled_area("私钥（PEM）", self.private_view, self._copy_private), 1)
-        content_holder = QWidget()
-        content_holder.setLayout(content_row)
-        content.add(content_holder)
-        content.add(hint("私钥正文里带 Proc-Type / DEK-Info 头部是正常的，那是原版加的内置口令。"))
 
         save = Card("保存到文件")
         self.add_widget(save)
@@ -111,6 +97,19 @@ class EccKeyPage(PageBase):
         save.add(self.message)
         save.add(hint("原版固定保存到当前目录的 keys\\ECC_public_key_SECP256K1.pem 与 "
                       "ECC_private_key_SECP256K1.pem，这里的默认路径相同；同名文件会被直接覆盖。"))
+
+        content = Card("密钥内容")
+        self.add_widget(content)
+        self.public_view = TextArea(200, read_only=True)
+        self.private_view = TextArea(200, read_only=True)
+        content_row = QHBoxLayout()
+        content_row.setSpacing(SPACE["md"])
+        content_row.addWidget(_labeled_area("公钥（PEM）", self.public_view, self._copy_public), 1)
+        content_row.addWidget(_labeled_area("私钥（PEM）", self.private_view, self._copy_private), 1)
+        content_holder = QWidget()
+        content_holder.setLayout(content_row)
+        content.add(content_holder)
+        content.add(hint("私钥正文里带 Proc-Type / DEK-Info 头部是正常的，那是原版加的内置口令。"))
 
         try:
             pair = ecc.generate_key_pair(ecc.DEFAULT_CURVE)
@@ -135,7 +134,7 @@ class EccKeyPage(PageBase):
 
     def _generate(self):
         try:
-            pair = ecc.generate_key_pair(self.curve.currentText())
+            pair = ecc.generate_key_pair(ecc.DEFAULT_CURVE)
         except Exception as exc:          # noqa: BLE001
             self._say(self.status, "生成失败：%s" % exc, C.danger)
             return

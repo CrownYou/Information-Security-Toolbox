@@ -550,9 +550,14 @@ def read_signature(path):
     return text
 
 
+def signature_for_file(path, private_pem, password=""):
+    """对文件做 SHA-384 摘要并签名，返回 Base64 签名，不写文件。"""
+    return _sign(_file_digest(path), private_pem, password)
+
+
 def sign_file(path, private_pem, password="", out_path=None):
     """对文件做 SHA-384 摘要并签名，默认把 Base64 签名写到 <文件名>.sign。"""
-    signature = _sign(_file_digest(path), private_pem, password)
+    signature = signature_for_file(path, private_pem, password)
     target = out_path or signature_path(path)
     folder = os.path.dirname(os.path.abspath(target))
     if folder and not os.path.isdir(folder):

@@ -162,7 +162,6 @@ class LweTextPage(PageBase):
                                                "所有文件 (*.*)")
         self.pub_field.set_path(lattice.default_public_path())
         left.add(self.pub_field)
-        left.add(_button_row(make_button("载入公钥", "ghost", self._load_public)))
         self.pub_status = QLabel("公钥未载入")
         self.pub_status.setWordWrap(True)
         self.pub_status.setStyleSheet("color: %s;" % C.text_muted)
@@ -203,7 +202,6 @@ class LweTextPage(PageBase):
         self.sec_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.sec_password.setPlaceholderText("私钥带口令时填写")
         right.add(_labeled_row("私钥口令", self.sec_password))
-        right.add(_button_row(make_button("载入私钥", "ghost", self._load_private)))
         self.sec_status = QLabel("私钥未载入")
         self.sec_status.setWordWrap(True)
         self.sec_status.setStyleSheet("color: %s;" % C.text_muted)
@@ -427,7 +425,7 @@ class LweTextPage(PageBase):
     def _encrypt(self):
         if self._busy:
             return
-        if self._public_dirty and self.pub_field.path():
+        if (self._public_dirty or self.public is None) and self.pub_field.path():
             if not self._load_public():
                 return
         if self.params is None or self.public is None:
@@ -495,7 +493,7 @@ class LweTextPage(PageBase):
     def _decrypt(self):
         if self._busy:
             return
-        if self._secret_dirty and self.sec_field.path():
+        if (self._secret_dirty or self.secret is None) and self.sec_field.path():
             if not self._load_private():
                 return
         if self.secret is None:

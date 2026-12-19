@@ -424,6 +424,41 @@ def zebra_layout(size, begin_text, end_text, width, number):
     return ZebraLayout(begin, black_width, white_width, count, max(tail, 0))
 
 
+def zebra_spans(size, layout):
+    """原版写循环真正会读到的加密区间。
+
+    回退成一根黑线时 black_width 按原版向上取整到 112 的倍数，尾部可能为 0，
+    而写循环读到文件尾就停。这里把每根黑线裁到文件内，长度不会越过文件尾。
+    """
+    spans = []
+    cursor = layout.begin
+    for index in range(layout.number):
+        stop = min(cursor + layout.black_width, size)
+        if stop > cursor:
+            spans.append([cursor, stop - cursor])
+        cursor += layout.black_width
+        if index + 1 < layout.number:
+            cursor += layout.white_width
+    return spans
+
+
+class _BodyReader:
+    """只让解密读到密文主体末尾，不把 ``||Auto...`` 参数后缀当成密文块。"""
+
+    def __init__(self, stream, size):
+        self._stream = stream
+        self._remaining = max(0, int(size))
+
+    def read(self, size=-1):
+        if self._remaining <= 0:
+            return b""
+        if size is None or size < 0 or size > self._remaining:
+            size = self._remaining
+        chunk = self._stream.read(size)
+        self._remaining -= len(chunk)
+        return chunk
+
+
 def _copy_exact(src, dst, length):
     remaining = length
     while remaining > 0:
@@ -515,8 +550,8 @@ def _read_units_prefix(src):
     return None
 
 
-def read_zebra_suffix(path):
-    """读斑马线密文末尾的 ||Auto begin|black|white|number|end；不是斑马线返回 None。"""
+def _zebra_suffix(path):
+    """返回 (斑马线布局, 密文主体末尾偏移)；不是斑马线返回 None。"""
     size = os.path.getsize(path)
     window = min(size, _SUFFIX_WINDOW)
     with open(path, "rb") as stream:
@@ -534,7 +569,13 @@ def read_zebra_suffix(path):
         return None
     if len(values) != 5 or min(values) < 0 or values[3] < 1 or values[1] < BLOCK_SIZE:
         return None
-    return ZebraLayout(*values)
+    return ZebraLayout(*values), size - window + marker
+
+
+def read_zebra_suffix(path):
+    """读斑马线密文末尾的 ||Auto begin|black|white|number|end；不是斑马线返回 None。"""
+    found = _zebra_suffix(path)
+    return found[0] if found is not None else None
 
 
 def encrypt_zebra_file(in_path, out_path, key, params, mode="CBC", iv_text="",
@@ -562,12 +603,18 @@ def encrypt_zebra_file(in_path, out_path, key, params, mode="CBC", iv_text="",
 
 def decrypt_zebra_file(in_path, out_path, key, mode="CBC", iv_text="",
                        padding=DEFAULT_PADDING, layout=None, iv=None):
-    if layout is None:
-        layout = read_zebra_suffix(in_path)
-    if layout is None:
-        raise ValueError("斑马线参数不完整，可能文件被删改")
+    found = _zebra_suffix(in_path)
+    if found is None:
+        if layout is None:
+            raise ValueError("斑马线参数不完整，可能文件被删改")
+        body_size = os.path.getsize(in_path)
+    else:
+        suffix_layout, body_size = found
+        if layout is None:
+            layout = suffix_layout
     cipher = make_cipher(key, mode, iv_text, iv)
-    with open(in_path, "rb") as src, open(out_path, "wb") as dst:
+    with open(in_path, "rb") as raw, open(out_path, "wb") as dst:
+        src = _BodyReader(raw, body_size)
         _copy_exact(src, dst, layout.begin)
         if layout.number == 1:
             use_padding = padding if layout.white_width + layout.end == 0 else NO_PADDING

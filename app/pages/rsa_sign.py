@@ -132,8 +132,9 @@ class RsaSignPage(PageBase):
         self.sign_message = self._message_label()
         left.add(self.sign_message)
         left.add(hint("摘要算法固定为 SHA-384。文字签名前会去掉结尾换行，和原版一致；"
-                      "文件签名会另存为原文件旁边的 <文件名>.sign。签名结果也可以用"
-                      "「保存签名到文件」写成 Base64 的 .sign 文件，内容与复制出来的一致。"))
+                      "文件签名直接摘要文件内容。文字和文件签名都不会自动写入文件；"
+                      "需要保存时点「保存签名到文件」写成 Base64 的 .sign 文件，"
+                      "内容与复制出来的一致。"))
 
         # ───────────── 验签 ─────────────
 
@@ -278,7 +279,7 @@ class RsaSignPage(PageBase):
                     raise ValueError("请先选择要签名的文件")
                 if not os.path.isfile(path):
                     raise ValueError("待签名的文件不存在：%s" % path)
-                work = lambda: rsa.sign_file(path, private_pem, password)   # noqa: E731
+                work = lambda: rsa.signature_for_file(path, private_pem, password)   # noqa: E731
         except ValueError as exc:
             self._say(self.sign_message, "签名失败：%s" % exc, C.danger)
             return
@@ -292,12 +293,6 @@ class RsaSignPage(PageBase):
         if error is not None:
             self.signature_out.clear()
             self._say(self.sign_message, "签名失败：%s" % error, C.danger)
-            return
-        if isinstance(value, rsa.SignedFile):
-            self.signature_out.setPlainText(value.signature)
-            self._say(self.sign_message,
-                      "签名成功：摘要算法 SHA-384，签名文件 %s" % os.path.basename(value.path),
-                      C.success)
             return
         self.signature_out.setPlainText(value)
         self._say(self.sign_message,

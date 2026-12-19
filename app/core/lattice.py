@@ -14,12 +14,15 @@ import os
 import secrets
 import string
 import struct
+import tempfile
 import zipfile
 from dataclasses import dataclass
 
 import numpy as np
 from Crypto.Cipher import AES
 from Crypto.Random import get_random_bytes
+
+from app.core import aes as _aes
 
 Q_CHOICES = (8191, 12289, 65537)
 DEFAULT_N = 128
@@ -36,6 +39,14 @@ SECRET_EXT = ".lwepk"
 LEGACY_EXT = ".lwekey"
 KEM_KEY_BYTES = 32
 CHUNK_SIZE = 8 * 1024 * 1024
+UNIT_BYTES = _aes.BLOCK_SIZE
+ZEBRA_UNIT_BYTES = _aes.ZEBRA_UNIT_BYTES
+FULL_FILE = _aes.FULL_FILE
+ZEBRA = _aes.ZEBRA
+CUSTOM_UNITS = _aes.CUSTOM_UNITS
+FILE_SIZE_CHOICES = _aes.FILE_SIZE_CHOICES
+ZebraParams = _aes.ZebraParams
+_COPY_CHUNK = 1024 * 1024
 
 _MAGIC = b"LWE1"
 _KEM_MAGIC = b"LWEF1"
@@ -478,6 +489,21 @@ def load_public(path):
     return params, keys
 
 
+def secret_is_encrypted(path):
+    """只读文件头判断 .lwepk 是否带口令，不解密内容。"""
+    extension = os.path.splitext(os.fspath(path))[1].lower()
+    if extension == PUBLIC_EXT:
+        raise ValueError("这是公钥文件（.lwepub），口令页需要私钥 .lwepk")
+    if extension != SECRET_EXT:
+        raise ValueError("私钥文件必须是 .lwepk")
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read()
+    except OSError as exc:
+        raise ValueError("读取密钥文件失败：%s" % exc) from exc
+    return _encrypted_secret(raw)
+
+
 def load_secret(path, password=""):
     """读 .lwepk，返回 (params, {"s"})。带口令的私钥要给出正确口令。"""
     extension = os.path.splitext(os.fspath(path))[1].lower()
@@ -590,16 +616,96 @@ def _chunk_nonce(base, index):
     return bytes(nonce)
 
 
-def kem_encrypt_file(params, public, in_path, out_path, chunk_size=None):
-    """按 8 MiB 分块做 KEM + AES-GCM 文件加密，返回写出的信息。"""
+def encryption_plan(size, size_choice=FULL_FILE, custom_units=None, zebra=None):
+    """把「加密大小」换成要加密的明文区间列表。
+
+    1 单位 = 16 字节，黑线宽度 1 单位 = 112 字节，与 AES 文件页完全一致。
+    返回值里的 segments 是 [起始字节, 长度] 的列表，按起始位置递增。
+    """
+    size = int(size)
+    if size < 0:
+        raise ValueError("文件大小不能是负数")
+    choice = FULL_FILE if size_choice in (None, "") else str(size_choice)
+    if choice == ZEBRA:
+        if zebra is None:
+            raise ValueError("斑马线加密法需要起始位置、黑线宽度、根数和末尾位置")
+        layout = _aes.zebra_layout(size, zebra.begin, zebra.end, zebra.width, zebra.number)
+        segments = _aes.zebra_spans(size, layout)
+        return {
+            "mode": "zebra",
+            "size_choice": choice,
+            "segments": segments,
+            "zebra": {
+                "begin": str(zebra.begin),
+                "width": int(zebra.width),
+                "number": int(zebra.number),
+                "end": str(zebra.end),
+            },
+            "layout": [int(value) for value in layout],
+        }
+    units = _aes.units_for(choice, custom_units)
+    length = size if units == 0 else min(size, units * UNIT_BYTES)
+    return {
+        "mode": "full" if units == 0 else "prefix",
+        "size_choice": choice,
+        "units": int(units),
+        "segments": [[0, length]] if length > 0 else [],
+    }
+
+
+def _v2_segments(header, total):
+    raw = header.get("segments")
+    if not isinstance(raw, list):
+        raise ValueError("加密头缺少加密范围 segments")
+    segments = []
+    position = 0
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("加密头里的加密范围格式无效")
+        offset, length = item
+        if (not isinstance(offset, int) or isinstance(offset, bool)
+                or not isinstance(length, int) or isinstance(length, bool)):
+            raise ValueError("加密头里的加密范围必须是整数")
+        if offset < position or length <= 0 or offset + length > total:
+            raise ValueError("加密头里的加密范围越界或重叠")
+        segments.append((offset, length))
+        position = offset + length
+    return segments
+
+
+def _v2_aad(header):
+    payload = {key: value for key, value in header.items() if key != "nonce"}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _copy_plain(source, target, length):
+    remaining = int(length)
+    while remaining > 0:
+        block = source.read(min(_COPY_CHUNK, remaining))
+        if not block:
+            raise ValueError("加密文件在明文段处截断")
+        target.write(block)
+        remaining -= len(block)
+
+
+def kem_encrypt_file(params, public, in_path, out_path, chunk_size=None,
+                     size_choice=FULL_FILE, custom_units=None, zebra=None):
+    """按 8 MiB 分块做 KEM + AES-GCM 文件加密，返回写出的信息。
+
+    完整文件沿用 LWEF1 version 1 格式；只加密开头一段或斑马线用 version 2，
+    新增的 segments 与参数写进 JSON 头，未加密的部分原样保留。
+    """
     chunk_size = CHUNK_SIZE if chunk_size is None else int(chunk_size)
     if chunk_size <= 0:
         raise ValueError("分块大小必须大于 0")
     session_key, kem_blob, nonce = _encapsulate_key(params, public, None)
     total = os.path.getsize(in_path)
+    plan = encryption_plan(total, size_choice, custom_units, zebra)
+    full = plan["mode"] == "full"
     header = {
         "scheme": "LWE-KEM+AES-256-GCM",
-        "version": 1,
+        "version": 1 if full else 2,
         "n": params.n,
         "m": params.m,
         "q": params.q,
@@ -608,6 +714,17 @@ def kem_encrypt_file(params, public, in_path, out_path, chunk_size=None):
         "bytes": total,
         "nonce": base64.b64encode(nonce).decode("ascii"),
     }
+    if not full:
+        header.update({
+            "mode": plan["mode"],
+            "size_choice": plan["size_choice"],
+            "segments": plan["segments"],
+        })
+        if plan["mode"] == "prefix":
+            header["units"] = plan["units"]
+        else:
+            header["zebra"] = plan["zebra"]
+            header["layout"] = plan["layout"]
     header_raw = json.dumps(header, ensure_ascii=False).encode("utf-8")
     folder = os.path.dirname(os.path.abspath(out_path))
     if folder and not os.path.isdir(folder):
@@ -619,54 +736,92 @@ def kem_encrypt_file(params, public, in_path, out_path, chunk_size=None):
         target.write(header_raw)
         target.write(struct.pack(">I", len(kem_blob)))
         target.write(kem_blob)
-        while True:
-            block = source.read(chunk_size)
-            if not block:
-                break
-            cipher = AES.new(session_key, AES.MODE_GCM,
-                             nonce=_chunk_nonce(nonce, chunks))
-            body, tag = cipher.encrypt_and_digest(block)
-            target.write(struct.pack(">I", len(body)))
-            target.write(body)
-            target.write(tag)
-            chunks += 1
+        if full:
+            while True:
+                block = source.read(chunk_size)
+                if not block:
+                    break
+                cipher = AES.new(session_key, AES.MODE_GCM,
+                                 nonce=_chunk_nonce(nonce, chunks))
+                body, tag = cipher.encrypt_and_digest(block)
+                target.write(struct.pack(">I", len(body)))
+                target.write(body)
+                target.write(tag)
+                chunks += 1
+        else:
+            aad = _v2_aad(header)
+            position = 0
+            for offset, length in plan["segments"]:
+                _copy_plain(source, target, offset - position)
+                remaining = length
+                while remaining > 0:
+                    block = source.read(min(chunk_size, remaining))
+                    if not block:
+                        raise ValueError("加密文件在加密范围处截断")
+                    cipher = AES.new(session_key, AES.MODE_GCM,
+                                     nonce=_chunk_nonce(nonce, chunks))
+                    cipher.update(aad)
+                    body, tag = cipher.encrypt_and_digest(block)
+                    target.write(struct.pack(">I", len(body)))
+                    target.write(body)
+                    target.write(tag)
+                    chunks += 1
+                    remaining -= len(block)
+                position = offset + length
+            _copy_plain(source, target, total - position)
     return {"path": out_path, "header": header, "chunks": chunks, "bytes": total}
 
 
-def kem_decrypt_file(secret, in_path, out_path):
-    """解密 kem_encrypt_file 写出的文件，返回写出的字节数。"""
-    with open(in_path, "rb") as source:
-        if source.read(len(_KEM_MAGIC)) != _KEM_MAGIC:
-            raise ValueError("不是本工具生成的 LWE 加密文件")
-        try:
-            header_len = struct.unpack(">I", source.read(4))[0]
-            header = json.loads(source.read(header_len).decode("utf-8"))
-            kem_len = struct.unpack(">I", source.read(4))[0]
-            kem_blob = source.read(kem_len)
-        except (struct.error, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("加密文件头已损坏：%s" % exc) from exc
-        if len(kem_blob) != kem_len:
-            raise ValueError("加密文件在 KEM 数据处截断")
-        if header.get("scheme") != "LWE-KEM+AES-256-GCM":
-            raise ValueError("不支持的混合加密方案：%r" % header.get("scheme"))
-        params = _header_params(header)
-        session_key, kem_params = _decapsulate_key(secret, kem_blob)
-        if (kem_params.n, kem_params.q) != (params.n, params.q):
-            raise ValueError("KEM 参数与加密头不一致")
-        try:
-            nonce = base64.b64decode(header["nonce"])
-        except (KeyError, binascii.Error) as exc:
-            raise ValueError("加密文件缺少有效的 nonce") from exc
-        folder = os.path.dirname(os.path.abspath(out_path))
-        if folder and not os.path.isdir(folder):
-            os.makedirs(folder, exist_ok=True)
-        written = 0
-        index = 0
-        with open(out_path, "wb") as target:
-            while True:
+def _decrypt_v1_body(source, temp_path, session_key, nonce, header):
+    written = 0
+    index = 0
+    with open(temp_path, "wb") as target:
+        while True:
+            size_raw = source.read(4)
+            if not size_raw:
+                break
+            if len(size_raw) != 4:
+                raise ValueError("加密文件在分块长度处截断")
+            size = struct.unpack(">I", size_raw)[0]
+            body = source.read(size)
+            tag = source.read(16)
+            if len(body) != size or len(tag) != 16:
+                raise ValueError("加密文件在分块数据处截断")
+            cipher = AES.new(session_key, AES.MODE_GCM,
+                             nonce=_chunk_nonce(nonce, index))
+            try:
+                block = cipher.decrypt_and_verify(body, tag)
+            except ValueError as exc:
+                raise ValueError("AES-GCM 校验失败：私钥不匹配或文件被改动") from exc
+            target.write(block)
+            written += len(block)
+            index += 1
+    return written
+
+
+def _decrypt_v2_body(source, temp_path, session_key, nonce, header):
+    total = header.get("bytes")
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        raise ValueError("加密头里的原始字节数无效")
+    mode = header.get("mode")
+    if mode not in ("prefix", "zebra"):
+        raise ValueError("加密头里的加密方式无效：%r" % mode)
+    segments = _v2_segments(header, total)
+    if total > 0 and not segments:
+        raise ValueError("加密头没有记录任何加密范围")
+    aad = _v2_aad(header)
+    written = 0
+    index = 0
+    with open(temp_path, "wb") as target:
+        position = 0
+        for offset, length in segments:
+            _copy_plain(source, target, offset - position)
+            written += offset - position
+            remaining = length
+            while remaining > 0:
                 size_raw = source.read(4)
                 if not size_raw:
-                    break
+                    raise ValueError("加密文件在分块长度处截断")
                 if len(size_raw) != 4:
                     raise ValueError("加密文件在分块长度处截断")
                 size = struct.unpack(">I", size_raw)[0]
@@ -676,16 +831,87 @@ def kem_decrypt_file(secret, in_path, out_path):
                     raise ValueError("加密文件在分块数据处截断")
                 cipher = AES.new(session_key, AES.MODE_GCM,
                                  nonce=_chunk_nonce(nonce, index))
+                cipher.update(aad)
                 try:
                     block = cipher.decrypt_and_verify(body, tag)
                 except ValueError as exc:
                     raise ValueError("AES-GCM 校验失败：私钥不匹配或文件被改动") from exc
+                if len(block) > remaining:
+                    raise ValueError("加密分块超出加密范围，可能被改动")
                 target.write(block)
                 written += len(block)
+                remaining -= len(block)
                 index += 1
-    expected = int(header.get("bytes", written))
-    if written != expected:
-        raise ValueError("解密后字节数不符：应为 %d，实际 %d" % (expected, written))
+            position = offset + length
+        _copy_plain(source, target, total - position)
+        written += total - position
+        if source.read(1):
+            raise ValueError("加密文件末尾有多余数据，可能被改动")
+    return written
+
+
+def kem_decrypt_file(secret, in_path, out_path):
+    """解密 kem_encrypt_file 写出的文件，返回写出的字节数。
+
+    version 1 的整文件密文照旧支持；version 2 按头部的 segments 逐段还原，
+    未加密的段落从密文里原样复制。全部校验通过后才用临时文件替换输出，
+    出错时不会留下半份明文。
+    """
+    folder = os.path.dirname(os.path.abspath(out_path))
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        delete=False, dir=folder or None,
+        prefix=os.path.basename(out_path) + ".", suffix=".tmp")
+    temp_path = handle.name
+    handle.close()
+    try:
+        with open(in_path, "rb") as source:
+            if source.read(len(_KEM_MAGIC)) != _KEM_MAGIC:
+                raise ValueError("不是本工具生成的 LWE 加密文件")
+            try:
+                header_len = struct.unpack(">I", source.read(4))[0]
+                header = json.loads(source.read(header_len).decode("utf-8"))
+                kem_len = struct.unpack(">I", source.read(4))[0]
+                kem_blob = source.read(kem_len)
+            except (struct.error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError("加密文件头已损坏：%s" % exc) from exc
+            if len(kem_blob) != kem_len:
+                raise ValueError("加密文件在 KEM 数据处截断")
+            if not isinstance(header, dict):
+                raise ValueError("加密文件头不是 JSON 对象")
+            if header.get("scheme") != "LWE-KEM+AES-256-GCM":
+                raise ValueError("不支持的混合加密方案：%r" % header.get("scheme"))
+            params = _header_params(header)
+            session_key, kem_params = _decapsulate_key(secret, kem_blob)
+            if (kem_params.n, kem_params.q) != (params.n, params.q):
+                raise ValueError("KEM 参数与加密头不一致")
+            try:
+                nonce = base64.b64decode(header["nonce"])
+            except (KeyError, binascii.Error) as exc:
+                raise ValueError("加密文件缺少有效的 nonce") from exc
+            try:
+                version = int(header.get("version", 1))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("加密文件的版本号无效") from exc
+            if version == 1:
+                written = _decrypt_v1_body(source, temp_path, session_key,
+                                           nonce, header)
+            elif version == 2:
+                written = _decrypt_v2_body(source, temp_path, session_key,
+                                           nonce, header)
+            else:
+                raise ValueError("不支持的加密文件版本：%d" % version)
+        expected = int(header.get("bytes", written))
+        if written != expected:
+            raise ValueError("解密后字节数不符：应为 %d，实际 %d" % (expected, written))
+        os.replace(temp_path, out_path)
+    except BaseException:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
     return written
 
 

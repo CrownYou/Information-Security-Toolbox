@@ -6,15 +6,17 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QWidget,
+    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QProgressBar, QWidget,
 )
 
 from app.core import lattice
 from app.pages.aes_file import TargetPicker, labeled_row, page_qss
 from app.pages.base import PageBase
+from app.pages.decrypt_actions import DecryptActions
 from app.tasks import run_async
 from app.theme import C, SPACE
-from app.widgets import PathField, TextArea, hint, make_button
+from app.widgets import Card, PathField, TextArea, hint, make_button
 
 PUBLIC_FILTER = "LWE 公钥 (*.lwepub);;旧格式 (*.lwekey);;所有文件 (*.*)"
 SECRET_FILTER = "LWE 私钥 (*.lwepk);;所有文件 (*.*)"
@@ -68,7 +70,8 @@ def first_layer(folder):
                       key=os.path.basename)
 
 
-def encrypt_target(params, public, target, folder, delete_origin=False, on_file=None):
+def encrypt_target(params, public, target, folder, delete_origin=False, on_file=None,
+                   size_choice=lattice.FULL_FILE, custom_units=None, zebra=None):
     """加密单个文件或文件夹第一层，返回 (每个文件的结果, 输出目录)。"""
     if not isinstance(params, lattice.LweParams):
         raise TypeError("params 必须是 LweParams")
@@ -94,7 +97,9 @@ def encrypt_target(params, public, target, folder, delete_origin=False, on_file=
             on_file(index, len(files), os.path.basename(path))
         out_path = os.path.join(out_dir, encrypted_name(os.path.basename(path)))
         try:
-            result = lattice.kem_encrypt_file(params, public, path, out_path)
+            result = lattice.kem_encrypt_file(
+                params, public, path, out_path, size_choice=size_choice,
+                custom_units=custom_units, zebra=zebra)
             detail = "%s → %s，%d 块" % (human_size(result["bytes"]),
                                          human_size(os.path.getsize(out_path)),
                                          result["chunks"])
@@ -164,49 +169,52 @@ class LweFilePage(PageBase):
         self._busy = False
         self._public_dirty = False
         self._secret_dirty = False
+        self._decrypt_folder = False
 
-        key_card = self.add_card("① 密钥")
-        self.pub_field = PathField("公钥文件（.lwepub）", file_filter=PUBLIC_FILTER)
-        self.pub_field.set_path(lattice.default_public_path())
-        key_card.add(self.pub_field)
+        self.key_card = self.add_card("密钥")
+        key_card = self.key_card
 
         pub_row = QHBoxLayout()
         pub_row.setSpacing(SPACE["sm"])
-        self.load_public_button = make_button("载入公钥", "ghost", self._load_public)
         self.generate_button = make_button("临时生成密钥对", "primary", self._temp_keypair)
-        pub_row.addWidget(self.load_public_button)
         pub_row.addWidget(self.generate_button)
         pub_row.addStretch(1)
         pub_holder = QWidget()
         pub_holder.setLayout(pub_row)
         key_card.add(pub_holder)
 
-        self.sec_field = PathField("私钥文件（.lwepk）", file_filter=SECRET_FILTER)
-        self.sec_field.set_path(lattice.default_secret_path())
-        key_card.add(self.sec_field)
-        self.sec_password = QLineEdit()
-        self.sec_password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.sec_password.setPlaceholderText("私钥带口令时填写")
-        key_card.add(labeled_row("私钥口令", self.sec_password))
-
-        sec_row = QHBoxLayout()
-        sec_row.setSpacing(SPACE["sm"])
-        self.load_secret_button = make_button("载入私钥", "ghost", self._load_secret)
-        sec_row.addWidget(self.load_secret_button)
-        sec_row.addStretch(1)
-        sec_holder = QWidget()
-        sec_holder.setLayout(sec_row)
-        key_card.add(sec_holder)
-
         self.key_status = self._message_label("尚未载入密钥")
         key_card.add(self.key_status)
-        key_card.add(hint("公钥 (A, b) 存 .lwepub，用于加密；私钥 s 存 .lwepk，用于解密。"
+        key_card.add(hint("公钥 (A, b) 存 .lwepub，用于加密，放在左边加密卡顶部；"
+                          "私钥 s 存 .lwepk，用于解密，放在右边解密卡顶部。"
                           "两个文件分开保存，公钥可以发给别人，私钥不要发。临时生成的密钥对不会落盘；"
-                          "要长期使用请先在「创建 LWE 密钥」页分别保存两个文件。"))
+                          "要长期使用请先在「创建 LWE 密钥」页分别保存两个文件。"
+                          "公钥、私钥路径变化或口令变化时会自动载入，点「加密」「解密」时若还没载入"
+                          "也会先自动载入，失败原因显示在这张卡片和对应操作的状态里。"))
 
-        encrypt_card = self.add_card("② 加密文件（夹）")
+        self.encrypt_card = Card("加密文件（夹）")
+        encrypt_card = self.encrypt_card
+        self.pub_field = PathField("公钥文件（.lwepub）", file_filter=PUBLIC_FILTER)
+        self.pub_field.set_path(lattice.default_public_path())
+        encrypt_card.add(self.pub_field)
+
         self.enc_target = TargetPicker("待加密")
         encrypt_card.add(self.enc_target)
+
+        self.size_choice = QComboBox()
+        self.size_choice.addItems(lattice.FILE_SIZE_CHOICES)
+        encrypt_card.add(labeled_row("加密大小", self.size_choice))
+        encrypt_card.add(hint("1 单位 = 16 字节。只加密开头时，剩下的内容以明文写在密文后面，"
+                              "解密时自动还原。"))
+
+        self.custom_units = QLineEdit("1")
+        self.custom_units.setPlaceholderText("单位数")
+        self.custom_row = labeled_row("自定义单位数", self.custom_units)
+        encrypt_card.add(self.custom_row)
+
+        self.zebra_holder = self._build_zebra()
+        encrypt_card.add(self.zebra_holder)
+
         self.delete_origin = QCheckBox("加密完成后删除原文件")
         encrypt_card.add(self.delete_origin)
 
@@ -228,7 +236,16 @@ class LweFilePage(PageBase):
         encrypt_card.add(hint("单个文件输出到同目录的 <原名>.lwefile；文件夹只取第一层，"
                               "输出到该文件夹下新建的 LWE_Encrypted 里，子文件夹不递归。"))
 
-        decrypt_card = self.add_card("③ 解密文件（夹）")
+        self.decrypt_card = Card("解密文件（夹）")
+        decrypt_card = self.decrypt_card
+        self.sec_field = PathField("私钥文件（.lwepk）", file_filter=SECRET_FILTER)
+        self.sec_field.set_path(lattice.default_secret_path())
+        decrypt_card.add(self.sec_field)
+        self.sec_password = QLineEdit()
+        self.sec_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.sec_password.setPlaceholderText("私钥带口令时填写")
+        decrypt_card.add(labeled_row("私钥口令", self.sec_password))
+
         self.dec_target = TargetPicker("待解密")
         decrypt_card.add(self.dec_target)
         self.delete_cipher = QCheckBox("解密完成后删除密文文件")
@@ -249,11 +266,23 @@ class LweFilePage(PageBase):
         decrypt_card.add(self.dec_bar)
         self.dec_status = self._message_label("等待开始")
         decrypt_card.add(self.dec_status)
+
+        self.decrypt_actions = DecryptActions(
+            say=lambda text, color=None: self._say(self.dec_status, text, color),
+            write_log=self._write_log)
+        self.open_button = self.decrypt_actions.open_button
+        self.burn_button = self.decrypt_actions.burn_button
+        decrypt_card.add(self.decrypt_actions)
         decrypt_card.add(hint("单个 .lwefile 还原到同目录的 <原名>_LWE_Decrypted.<后缀>，不会盖掉原文件；"
                               "文件夹只取第一层的 .lwefile，输出到 LWE_Decrypted 里。私钥不匹配或"
-                              "文件被改动时 AES-GCM 会报错，不会输出半份明文。"))
+                              "文件被改动时 AES-GCM 会报错，不会输出半份明文。"
+                              "「阅后即焚」只删除刚解密出来的明文，密文文件会保留。"))
 
-        log_card = self.add_card("④ 结果日志")
+        encrypt_card.body.addStretch(1)
+        decrypt_card.body.addStretch(1)
+        self.add_columns(encrypt_card, decrypt_card)
+
+        log_card = self.add_card("结果日志")
         self.log = TextArea(150, read_only=True)
         log_card.add(self.log)
         log_row = QHBoxLayout()
@@ -264,13 +293,18 @@ class LweFilePage(PageBase):
         log_card.add(log_holder)
         log_card.add(hint("密文文件头依次是：magic「LWEF1」、4 字节头部长度、UTF-8 JSON"
                           "（方案、版本、n/m/q/sigma、分块大小、原始字节数、nonce）、"
-                          "KEM 密文、若干分块（长度 + 密文 + 16 字节 tag）。"))
+                          "KEM 密文、若干分块（长度 + 密文 + 16 字节 tag）。完整文件用 version 1，"
+                          "部分加密和斑马线用 version 2，头部另有加密范围 segments、单位数和斑马线参数。"))
 
         self.pub_field.edit.textChanged.connect(self._public_path_changed)
         self.sec_field.edit.textChanged.connect(self._secret_path_changed)
         self.sec_password.textChanged.connect(self._secret_password_changed)
+        self.size_choice.currentTextChanged.connect(self._sync_size)
+        self.zebra_unit.currentIndexChanged.connect(self._sync_zebra_unit)
         self.encrypt_progress.connect(self._on_encrypt_progress)
         self.decrypt_progress.connect(self._on_decrypt_progress)
+        self._sync_size()
+        self._sync_zebra_unit()
 
     def _message_label(self, text):
         label = QLabel(text)
@@ -281,6 +315,91 @@ class LweFilePage(PageBase):
     def _say(self, label, text, color=None):
         label.setText(text)
         label.setStyleSheet("color: %s;" % (color or C.text_muted))
+
+    def _build_zebra(self):
+        holder = QWidget()
+        grid = QGridLayout(holder)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(SPACE["sm"])
+        grid.setVerticalSpacing(SPACE["sm"])
+
+        self.zebra_unit = QComboBox()
+        self.zebra_unit.addItems(("百分比", "绝对值（KB）"))
+        self.zebra_begin = QLineEdit("0")
+        self.zebra_begin_unit = QLabel("%")
+        self.zebra_end = QLineEdit("100")
+        self.zebra_end_unit = QLabel("%")
+        self.zebra_width = QLineEdit("1")
+        self.zebra_width.setPlaceholderText("至少 1")
+        self.zebra_number = QLineEdit("3")
+        self.zebra_number.setPlaceholderText("至少 1")
+
+        grid.addWidget(self._grid_label("位置显示方式"), 0, 0)
+        grid.addWidget(self.zebra_unit, 0, 1, 1, 2)
+        grid.addWidget(self._grid_label("第一根黑线起始"), 1, 0)
+        grid.addWidget(self.zebra_begin, 1, 1)
+        grid.addWidget(self.zebra_begin_unit, 1, 2)
+        grid.addWidget(self._grid_label("黑线宽度"), 2, 0)
+        grid.addWidget(self.zebra_width, 2, 1)
+        grid.addWidget(self._grid_label("× %d 字节" % lattice.ZEBRA_UNIT_BYTES), 2, 2)
+        grid.addWidget(self._grid_label("黑线根数"), 3, 0)
+        grid.addWidget(self.zebra_number, 3, 1)
+        grid.addWidget(self._grid_label("根"), 3, 2)
+        grid.addWidget(self._grid_label("最后一根黑线末尾"), 4, 0)
+        grid.addWidget(self.zebra_end, 4, 1)
+        grid.addWidget(self.zebra_end_unit, 4, 2)
+        grid.addWidget(hint("位置可填百分比（0%~100%）或 KB，KB 可以填负数表示从末尾倒数。"),
+                       5, 0, 1, 3)
+        grid.setColumnStretch(1, 1)
+        return holder
+
+    def _grid_label(self, text):
+        label = QLabel(text)
+        label.setObjectName("SectionLabel")
+        return label
+
+    def _sync_size(self, *_):
+        choice = self.size_choice.currentText()
+        self.custom_row.setVisible(choice == lattice.CUSTOM_UNITS)
+        self.zebra_holder.setVisible(choice == lattice.ZEBRA)
+
+    def _sync_zebra_unit(self, *_):
+        percent = self.zebra_unit.currentIndex() == 0
+        unit = "%" if percent else "KB"
+        self.zebra_begin_unit.setText(unit)
+        self.zebra_end_unit.setText(unit)
+        if percent:
+            self.zebra_begin.setPlaceholderText("0")
+            self.zebra_end.setPlaceholderText("100")
+            if not self.zebra_begin.text().strip():
+                self.zebra_begin.setText("0")
+            if not self.zebra_end.text().strip():
+                self.zebra_end.setText("100")
+        else:
+            self.zebra_begin.setPlaceholderText("如 0、512、-10")
+            self.zebra_end.setPlaceholderText("如 512、-10")
+            self.zebra_begin.clear()
+            self.zebra_end.clear()
+
+    def _zebra_params(self):
+        begin = self.zebra_begin.text().strip()
+        end = self.zebra_end.text().strip()
+        if not begin or not end:
+            raise ValueError("请填写斑马线的起始位置和末尾位置")
+        if self.zebra_unit.currentIndex() == 0:
+            begin = begin.rstrip("%").strip() + "%"
+            end = end.rstrip("%").strip() + "%"
+        try:
+            width = int(self.zebra_width.text().strip())
+            number = int(self.zebra_number.text().strip())
+        except ValueError as exc:
+            raise ValueError("黑线宽度和根数应为正整数") from exc
+        if width < 1 or number < 1:
+            raise ValueError("黑线宽度和根数至少为 1")
+        return lattice.ZebraParams(begin, width, number, end)
+
+    def _write_log(self, text):
+        self.log.appendPlainText(text)
 
     def _apply_public(self, params, keys, source):
         self.params = params
@@ -308,8 +427,7 @@ class LweFilePage(PageBase):
 
     def _set_busy(self, busy, action=None):
         self._busy = busy
-        for button in (self.load_public_button, self.load_secret_button,
-                       self.generate_button, self.encrypt_button, self.decrypt_button):
+        for button in (self.generate_button, self.encrypt_button, self.decrypt_button):
             button.setEnabled(not busy)
         if not busy:
             self.encrypt_button.setText("加密")
@@ -411,8 +529,9 @@ class LweFilePage(PageBase):
     def _encrypt(self):
         if self._busy:
             return
-        if self._public_dirty and self.pub_field.path():
+        if (self._public_dirty or self.public is None) and self.pub_field.path():
             if not self._load_public():
+                self._say(self.enc_status, self.key_status.text(), C.danger)
                 return
         if self.params is None or self.public is None:
             if self.secret is not None:
@@ -427,6 +546,18 @@ class LweFilePage(PageBase):
         if not target:
             self._say(self.enc_status, "请先选择要加密的文件或文件夹", C.danger)
             return
+        try:
+            size_choice = self.size_choice.currentText()
+            custom = None
+            if size_choice == lattice.CUSTOM_UNITS:
+                text = self.custom_units.text().strip()
+                if not text.isdigit() or int(text) < 1:
+                    raise ValueError("自定义单位数应为正整数")
+                custom = int(text)
+            zebra = self._zebra_params() if size_choice == lattice.ZEBRA else None
+        except ValueError as exc:
+            self._say(self.enc_status, "加密失败：%s" % exc, C.danger)
+            return
         params, public = self.params, self.public
         folder = self.enc_target.is_folder()
         delete_origin = self.delete_origin.isChecked()
@@ -438,6 +569,7 @@ class LweFilePage(PageBase):
         def work():
             return encrypt_target(
                 params, public, target, folder, delete_origin=delete_origin,
+                size_choice=size_choice, custom_units=custom, zebra=zebra,
                 on_file=lambda done, total, name: self.encrypt_progress.emit(done, total, name))
 
         run_async(self, work, self._on_encrypted)
@@ -445,8 +577,9 @@ class LweFilePage(PageBase):
     def _decrypt(self):
         if self._busy:
             return
-        if self._secret_dirty and self.sec_field.path():
+        if (self._secret_dirty or self.secret is None) and self.sec_field.path():
             if not self._load_secret():
+                self._say(self.dec_status, self.key_status.text(), C.danger)
                 return
         if self.secret is None:
             if self.public is not None:
@@ -463,6 +596,8 @@ class LweFilePage(PageBase):
         secret = self.secret
         folder = self.dec_target.is_folder()
         delete_cipher = self.delete_cipher.isChecked()
+        self._decrypt_folder = folder
+        self.decrypt_actions.clear()
         self._set_busy(True, "解密")
         self.dec_bar.setVisible(True)
         self.dec_bar.setRange(0, 0)
@@ -501,16 +636,33 @@ class LweFilePage(PageBase):
         bar.setRange(0, 0)
         if error is not None:
             self._say(status, "%s失败：%s" % (action, error), C.danger)
-            self.log.appendPlainText("%s中断：%s" % (action, error))
+            self._write_log("%s中断：%s" % (action, error))
             return
         outcomes, out_dir = result
         failed = [item for item in outcomes if not item.ok]
         for outcome in outcomes:
-            self.log.appendPlainText(self._format(outcome, action))
-        self.log.appendPlainText("输出目录：%s" % out_dir)
+            self._write_log(self._format(outcome, action))
+        self._write_log("输出目录：%s" % out_dir)
         message = "%s完成：%d 个成功，%d 个失败。" % (
             action, len(outcomes) - len(failed), len(failed))
         self._say(status, message, C.warning if failed else C.success)
+        if action == "解密":
+            self._set_decrypt_result(outcomes, out_dir)
+
+    def _set_decrypt_result(self, outcomes, out_dir):
+        files = [item.output for item in outcomes if item.ok]
+        if not files:
+            self.decrypt_actions.clear()
+            return
+        mode = "folder" if self._decrypt_folder else "file"
+        path = out_dir if self._decrypt_folder else files[0]
+        self.decrypt_actions.set_result(mode, path, files)
+
+    def _open_result(self):
+        self.decrypt_actions.open_result()
+
+    def _burn(self):
+        self.decrypt_actions.burn()
 
     def _on_encrypted(self, result, error):
         self._finish(result, error, self.enc_bar, self.enc_status, "加密")
@@ -526,4 +678,5 @@ class LweFilePage(PageBase):
     def _clear_decrypt(self):
         self.dec_target.clear()
         self.dec_bar.setVisible(False)
+        self.decrypt_actions.clear()
         self._say(self.dec_status, "等待开始")

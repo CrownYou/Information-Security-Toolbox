@@ -617,8 +617,11 @@ def _kem_key(u_hex, p_hex):
     return hashlib.sha256(b'tss-kem' + bytes.fromhex(u_hex) + bytes.fromhex(p_hex)).digest()
 
 
-def threshold_encrypt(group_public_key, plaintext):
-    """KEM：u = r·G，P = r·Y，key = sha256("tss-kem" || u || compress(P))；DEM：AES-GCM。"""
+def threshold_encrypt(group_public_key, plaintext, aad=None):
+    """KEM：u = r·G，P = r·Y，key = sha256("tss-kem" || u || compress(P))；DEM：AES-GCM。
+
+    aad 给定时作为 AES-GCM 的附加认证数据，用于把文件头参数绑进认证标签。
+    """
     if not isinstance(plaintext, (bytes, bytearray)):
         return {'ok': False, 'error': '明文必须是字节串'}
     try:
@@ -637,6 +640,8 @@ def threshold_encrypt(group_public_key, plaintext):
 
     nonce = os.urandom(12)
     cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+    if aad:
+        cipher.update(bytes(aad))
     ciphertext, tag = cipher.encrypt_and_digest(plaintext)
     return {
         'ok': True,
@@ -647,7 +652,7 @@ def threshold_encrypt(group_public_key, plaintext):
     }
 
 
-def threshold_decrypt(package, shares):
+def threshold_decrypt(package, shares, aad=None):
     """每个参与方算 D_i = s_i·u，按 λ_i 聚合出 P，再用同一 key 解 GCM。"""
     if not isinstance(package, dict):
         return {'ok': False, 'error': '密文包必须是字典（JSON 对象）'}
@@ -712,6 +717,8 @@ def threshold_decrypt(package, shares):
 
     key = _kem_key(u_hex, compress_point(shared_point))
     cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+    if aad:
+        cipher.update(bytes(aad))
     try:
         plaintext = cipher.decrypt_and_verify(ciphertext, tag)
     except ValueError:

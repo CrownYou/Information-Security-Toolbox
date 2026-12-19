@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 from app.core import aes
 from app.pages.aes_common import KeySource
 from app.pages.base import PageBase
+from app.pages.decrypt_actions import DecryptActions
 from app.tasks import run_async
 from app.theme import C, R, SPACE
 from app.widgets import Card, PathField, TextArea, hint, make_button
@@ -104,6 +105,7 @@ class AesFilePage(PageBase):
             "AES 文件（夹）加解密",
             "同一把密钥（.aes 文件或手动输入）加解密文件；可以整份加密，也可以只加密开头一段或按斑马线间隔加密，解密时自动识别。")
         self.setStyleSheet(page_qss())
+        self._decrypt_folder = False
 
         params = self.add_card("密钥与参数")
         self.keys = KeySource()
@@ -186,8 +188,16 @@ class AesFilePage(PageBase):
         decrypt_card.add(self.dec_bar)
         self.dec_status = self._message_label()
         decrypt_card.add(self.dec_status)
+
+        self.decrypt_actions = DecryptActions(
+            say=lambda text, color=None: self._say(self.dec_status, text, color),
+            write_log=self._write_log)
+        self.open_button = self.decrypt_actions.open_button
+        self.burn_button = self.decrypt_actions.burn_button
+        decrypt_card.add(self.decrypt_actions)
         decrypt_card.add(hint("输出位置：单个文件存到同目录的 <原名>_AES_Decrypted.<后缀>；文件夹只取第一层文件，"
-                              "存到该文件夹下新建的 AES_Decrypted 里。"))
+                              "存到该文件夹下新建的 AES_Decrypted 里。「阅后即焚」只删除刚解密出来的明文，"
+                              "密文文件会保留。"))
         encrypt_card.body.addStretch(1)
         decrypt_card.body.addStretch(1)
         self.add_columns(encrypt_card, decrypt_card)
@@ -331,6 +341,9 @@ class AesFilePage(PageBase):
         end = self.zebra_end.text().strip()
         if not begin or not end:
             raise ValueError("请填写斑马线的起始位置和末尾位置")
+        if self.zebra_unit.currentIndex() == 0:
+            begin = begin.rstrip("%").strip() + "%"
+            end = end.rstrip("%").strip() + "%"
         try:
             width = int(self.zebra_width.text().strip())
             number = int(self.zebra_number.text().strip())
@@ -388,6 +401,8 @@ class AesFilePage(PageBase):
             self._say(self.dec_status, "解密失败：%s" % exc, C.danger)
             return
 
+        self._decrypt_folder = folder
+        self.decrypt_actions.clear()
         self._set_busy(True, "解密")
         self.dec_bar.setVisible(True)
         self.dec_bar.setRange(0, 0)
@@ -431,6 +446,23 @@ class AesFilePage(PageBase):
         message = "%s完成：%d 个成功，%d 个失败。" % (
             action, len(report.results) - len(failed), len(failed))
         self._say(status, message, C.warning if failed else C.success)
+        if action == "解密":
+            self._set_decrypt_result(report)
+
+    def _set_decrypt_result(self, report):
+        files = [item.output for item in report.results if item.ok]
+        if not files:
+            self.decrypt_actions.clear()
+            return
+        mode = "folder" if self._decrypt_folder else "file"
+        path = report.out_dir if self._decrypt_folder else files[0]
+        self.decrypt_actions.set_result(mode, path, files)
+
+    def _open_result(self):
+        self.decrypt_actions.open_result()
+
+    def _burn(self):
+        self.decrypt_actions.burn()
 
     def _on_encrypted(self, report, error):
         self._finish(report, error, self.enc_bar, self.enc_status, "加密")
@@ -448,4 +480,5 @@ class AesFilePage(PageBase):
     def _clear_decrypt(self):
         self.dec_target.clear()
         self.dec_bar.setVisible(False)
+        self.decrypt_actions.clear()
         self._say(self.dec_status, "等待开始")

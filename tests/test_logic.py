@@ -23,7 +23,8 @@ import tempfile
 
 from app.core import (
     aes, anticensor, ckks, dh, ecc, encoding, fancy, hashing, helptexts, imaging,
-    lattice, password, reedsolomon, rsa, shamir, stego, threshold, video, zero_width,
+    lattice, mldsa, password, reedsolomon, rsa, shamir, stego, threshold, video,
+    zero_width,
 )
 
 FAILS = []
@@ -459,6 +460,11 @@ def test_rsa_sign():
               rsa.verify_file(source, signed.signature, pair.public_pem))
         check("错误公钥验签文件失败",
               not rsa.verify_file(source, signed.signature, other.public_pem))
+        os.remove(signed.path)
+        direct = rsa.signature_for_file(source, pair.private_pem)
+        check("只计算文件签名时不写 .sign 且能验签",
+              bool(direct) and not os.path.exists(source + ".sign")
+              and rsa.verify_file(source, direct, pair.public_pem))
         with open(source, "ab") as stream:
             stream.write(b"tampered")
         check("文件被改动后验签失败",
@@ -688,6 +694,11 @@ def test_ecc_sign():
               ecc.verify_file(source, signed.signature, alice.public_pem))
         check("ECC 错误公钥验签文件失败",
               not ecc.verify_file(source, signed.signature, carol.public_pem))
+        os.remove(signed.path)
+        direct = ecc.signature_for_file(source, alice.private_pem)
+        check("ECC 只计算文件签名时不写 .sign 且能验签",
+              bool(direct) and not os.path.exists(source + ".sign")
+              and ecc.verify_file(source, direct, alice.public_pem))
         with open(source, "ab") as stream:
             stream.write(b"tampered")
         check("ECC 文件被改动后验签失败",
@@ -746,6 +757,117 @@ def test_threshold():
     restored = threshold.decrypt_data(file_package, shares[:3])
     check("文件分包往返字节一致",
           restored.get("ok") is True and restored.get("data") == data, restored.get("error"))
+
+    legacy_package = threshold.encrypt_data(public_key, data, chunk_size=65536)
+    legacy_raw = threshold.package_to_bytes(dict(legacy_package, name="legacy.bin"))
+    legacy_loaded = threshold.package_from_bytes(legacy_raw)
+    legacy_restored = threshold.decrypt_data(legacy_loaded, shares[:3])
+    check("门限完整文件仍是 version 1 且不含 mode/segments 新字段",
+          legacy_package.get("version") == 1
+          and "mode" not in legacy_package and "segments" not in legacy_package
+          and "plain" not in legacy_package,
+          legacy_package.get("version"))
+    check("旧整文件 .tdec 的 JSON 数据包仍能读回并解密",
+          legacy_raw.startswith(b"{")
+          and legacy_loaded.get("name") == "legacy.bin"
+          and legacy_restored.get("ok") is True
+          and legacy_restored.get("data") == data,
+          legacy_restored.get("error"))
+
+    partial_data = bytes((i * 37 + 11) % 256 for i in range(4096))
+    partial_package = threshold.encrypt_data(
+        public_key, partial_data, chunk_size=64, size_choice="10单位")
+    check("门限部分加密头部记录 version 2、mode、单位与范围",
+          partial_package.get("version") == 2
+          and partial_package.get("mode") == "prefix"
+          and partial_package.get("units") == 10
+          and partial_package.get("segments") == [[0, 10 * threshold.UNIT_BYTES]],
+          {key: partial_package.get(key)
+           for key in ("version", "mode", "units", "segments")})
+    partial_restored = threshold.decrypt_data(partial_package, shares[:3])
+    check("门限部分加密往返逐字节等于原文",
+          partial_restored.get("ok") is True
+          and partial_restored.get("data") == partial_data,
+          partial_restored.get("error"))
+    partial_raw = threshold.package_to_bytes(partial_package)
+    check("门限部分加密密文以 TSSDEC2 开头并原样保留未加密后缀",
+          partial_raw.startswith(threshold.FILE_MAGIC)
+          and partial_raw.endswith(partial_data[10 * threshold.UNIT_BYTES:]),
+          partial_raw[:16])
+    partial_loaded = threshold.package_from_bytes(partial_raw)
+    check("门限部分加密密文按头部还原并解密",
+          partial_loaded.get("segments") == [[0, 10 * threshold.UNIT_BYTES]]
+          and threshold.decrypt_data(partial_loaded, shares[:3]).get("data")
+          == partial_data)
+    partial_json = json.loads(json.dumps(partial_package, ensure_ascii=False))
+    check("门限部分加密数据包可以 JSON 往返（未加密区间用 Base64 承载）",
+          threshold.decrypt_data(partial_json, shares[:3]).get("data") == partial_data)
+
+    custom_package = threshold.encrypt_data(
+        public_key, partial_data, chunk_size=64,
+        size_choice=threshold.CUSTOM_UNITS, custom_units=3)
+    custom_raw = threshold.package_to_bytes(custom_package)
+    check("门限其他长度：自定义 3 单位写进头部并往返一致",
+          custom_package.get("units") == 3
+          and custom_package.get("segments") == [[0, 3 * threshold.UNIT_BYTES]]
+          and custom_raw.endswith(partial_data[3 * threshold.UNIT_BYTES:])
+          and threshold.decrypt_data(
+              threshold.package_from_bytes(custom_raw), shares[:3]).get("data")
+          == partial_data,
+          custom_package.get("segments"))
+
+    zebra = threshold.ZebraParams("0%", 1, 2, "90%")
+    zebra_package = threshold.encrypt_data(
+        public_key, partial_data, chunk_size=64,
+        size_choice=threshold.ZEBRA, zebra=zebra)
+    zebra_restored = threshold.decrypt_data(zebra_package, shares[:3])
+    check("门限斑马线头部记录参数、布局与范围",
+          zebra_package.get("version") == 2
+          and zebra_package.get("mode") == "zebra"
+          and zebra_package.get("zebra")
+          == {"begin": "0%", "width": 1, "number": 2, "end": "90%"}
+          and zebra_package.get("layout") == [0, 112, 3462, 2, 410]
+          and zebra_package.get("segments") == [[0, 112], [3574, 112]],
+          {key: zebra_package.get(key)
+           for key in ("version", "mode", "zebra", "layout")})
+    check("门限斑马线往返逐字节等于原文",
+          zebra_restored.get("ok") is True
+          and zebra_restored.get("data") == partial_data,
+          zebra_restored.get("error"))
+    zebra_raw = threshold.package_to_bytes(zebra_package)
+    check("门限斑马线密文里两段未加密明文仍是原文",
+          partial_data[112:3574] in zebra_raw and partial_data[3686:] in zebra_raw
+          and threshold.decrypt_data(
+              threshold.package_from_bytes(zebra_raw), shares[:3]).get("data")
+          == partial_data)
+    tampered_package = json.loads(json.dumps(partial_package, ensure_ascii=False))
+    tampered_ciphertext = bytearray.fromhex(
+        tampered_package["chunks"][0]["ciphertext"])
+    tampered_ciphertext[0] ^= 0x01
+    tampered_package["chunks"][0]["ciphertext"] = tampered_ciphertext.hex()
+    tampered_result = threshold.decrypt_data(tampered_package, shares[:3])
+    check("门限部分加密改动密文块会被 AES-GCM 拒绝",
+          tampered_result.get("ok") is False
+          and "AES-GCM" in tampered_result.get("error", ""),
+          tampered_result.get("error"))
+    header_tampered = json.loads(json.dumps(zebra_package, ensure_ascii=False))
+    header_tampered["size_choice"] = "10单位"
+    header_result = threshold.decrypt_data(header_tampered, shares[:3])
+    check("门限部分加密改动头部参数会被 AES-GCM 的 AAD 拒绝",
+          header_result.get("ok") is False
+          and "AES-GCM" in header_result.get("error", ""),
+          header_result.get("error"))
+    raised = False
+    try:
+        threshold.decrypt_data(
+            dict(partial_package, segments=[[0, 4096]], units=10), shares[:3])
+    except Exception:
+        raised = True
+    bad_header = threshold.decrypt_data(
+        dict(partial_package, segments=[[0, 4096]], units=10), shares[:3])
+    check("门限部分加密头部范围被改动后拒绝解密",
+          not raised and bad_header.get("ok") is False,
+          bad_header.get("error"))
 
     folder = tempfile.mkdtemp(prefix="tss_threshold_")
     try:
@@ -813,6 +935,185 @@ def test_threshold_sign_file():
                   saved == signed["signature"].encode("ascii"), saved[-4:])
             check("保存的 .sign 是 130 个十六进制字符",
                   len(saved) == 130 and saved.decode("ascii") == signed["signature"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_threshold_zebra_ranges_and_signature_file():
+    group = threshold.generate_dealer_key(3, 5)
+    shares = group["shares"][:3]
+    public_key = group["group_public_key"]
+    params = threshold.ZebraParams("10%", 11, 31, "100%")
+
+    def material(size):
+        return bytes((i * 37 + 11) % 256 for i in range(size))
+
+    def valid_segments(segments, size):
+        previous = 0
+        for item in segments:
+            if not isinstance(item, list) or len(item) != 2:
+                return False
+            offset, length = item
+            if (not isinstance(offset, int) or not isinstance(length, int)
+                    or length <= 0 or offset < previous or offset + length > size):
+                return False
+            previous = offset + length
+        return True
+
+    expected = (
+        ("小", 4096, [410, 3696, 0, 1, 0], [[410, 3686]]),
+        ("中", 48000, [4800, 1232, 166, 31, 28], 31),
+        ("大", 1048576, [104858, 1232, 30184, 31, 6], 31),
+    )
+    for label, size, layout, shape in expected:
+        data = material(size)
+        package = threshold.encrypt_data(
+            public_key, data, chunk_size=8192,
+            size_choice=threshold.ZEBRA, zebra=params)
+        segments = package.get("segments") or []
+        shape_ok = segments == shape if isinstance(shape, list) else len(segments) == shape
+        check("%s文件 %d 字节：图一参数加密成功且范围合法不重叠" % (label, size),
+              package.get("ok") is True and package.get("layout") == layout
+              and valid_segments(segments, size) and shape_ok,
+              package.get("error") or (package.get("layout"), segments[:3]))
+        if package.get("ok") is not True:
+            continue
+        raw = threshold.package_to_bytes(package)
+        loaded = threshold.package_from_bytes(raw)
+        restored = threshold.decrypt_data(loaded, shares)
+        gaps = threshold._gaps(size, segments)
+        check("%s文件 %d 字节：斑马线 .tdec 往返逐字节还原且未加密区间保持原文" % (label, size),
+              restored.get("ok") is True and restored.get("data") == data
+              and loaded.get("segments") == segments
+              and all(data[offset:offset + length] in raw for offset, length in gaps),
+              restored.get("error") or (loaded.get("segments"), len(gaps)))
+    check("小文件放不下 31 根 1232 字节黑线时压成一根 3696 字节黑线并裁到文件末尾",
+          threshold.encrypt_data(
+              public_key, material(4096), chunk_size=8192,
+              size_choice=threshold.ZEBRA, zebra=params).get("segments")
+          == [[410, 3686]])
+
+    eof_data = material(4096)
+    eof_package = threshold.encrypt_data(
+        public_key, eof_data, chunk_size=512, size_choice=threshold.ZEBRA,
+        zebra=threshold.ZebraParams("0%", 1, 2, "100%"))
+    check("边界：最后一根黑线恰好结束在文件末尾",
+          eof_package.get("ok") is True
+          and eof_package.get("layout") == [0, 112, 3872, 2, 0]
+          and eof_package.get("segments") == [[0, 112], [3984, 112]]
+          and eof_package["segments"][-1][0] + eof_package["segments"][-1][1] == 4096,
+          eof_package.get("error") or eof_package.get("segments"))
+    eof_restored = threshold.decrypt_data(
+        threshold.package_from_bytes(threshold.package_to_bytes(eof_package)), shares)
+    check("边界：末尾黑线贴住 EOF 时仍逐字节还原",
+          eof_restored.get("ok") is True and eof_restored.get("data") == eof_data,
+          eof_restored.get("error"))
+
+    clipped_data = material(4096)
+    clipped_package = threshold.encrypt_data(
+        public_key, clipped_data, chunk_size=512, size_choice=threshold.ZEBRA,
+        zebra=threshold.ZebraParams("0%", 1, 1, "1%"))
+    clipped_raw = b""
+    if clipped_package.get("ok") is True:
+        clipped_raw = threshold.package_to_bytes(clipped_package)
+    clipped_restored = threshold.decrypt_data(
+        threshold.package_from_bytes(clipped_raw), shares) if clipped_raw else {}
+    check("边界：单黑线放不下时按原版向上取整到 112 字节，不裁到请求的 1% 末尾（41 字节）",
+          clipped_package.get("ok") is True
+          and clipped_package.get("segments") == [[0, 112]]
+          and clipped_package.get("layout") == [0, 112, 0, 1, 3984]
+          and clipped_raw.endswith(clipped_data[112:]),
+          clipped_package.get("error") or (clipped_package.get("layout"),
+                                            clipped_package.get("segments")))
+    check("边界：回退黑线按原版取整到 112 字节后仍逐字节还原",
+          clipped_restored.get("ok") is True and clipped_restored.get("data") == clipped_data,
+          clipped_restored.get("error"))
+
+    tiny_data = material(20)
+    tiny_package = threshold.encrypt_data(
+        public_key, tiny_data, chunk_size=4, size_choice=threshold.ZEBRA,
+        zebra=threshold.ZebraParams("10%", 1, 1, "100%"))
+    tiny_restored = threshold.decrypt_data(
+        threshold.package_from_bytes(threshold.package_to_bytes(tiny_package)), shares)
+    check("边界：20 字节极小文件从 10% 起的 112 字节回退黑线裁到 18 字节并往返一致",
+          tiny_package.get("ok") is True
+          and tiny_package.get("layout") == [2, 112, 0, 1, 0]
+          and tiny_package.get("segments") == [[2, 18]]
+          and tiny_restored.get("ok") is True and tiny_restored.get("data") == tiny_data,
+          tiny_package.get("error") or tiny_restored.get("error"))
+
+    missing = threshold.encrypt_data(
+        public_key, material(4096), size_choice=threshold.ZEBRA, zebra=None)
+    check("斑马线缺少参数时给出说明而不是越界打包",
+          missing.get("ok") is False and "斑马线加密法需要" in missing.get("error", ""),
+          missing.get("error"))
+    empty = threshold.encrypt_data(
+        public_key, b"", size_choice=threshold.ZEBRA, zebra=params)
+    check("空文件做斑马线加密时明确说明不支持",
+          empty.get("ok") is False and "空文件" in empty.get("error", ""),
+          empty.get("error"))
+    same = threshold.encrypt_data(
+        public_key, material(4096), size_choice=threshold.ZEBRA,
+        zebra=threshold.ZebraParams("50%", 1, 1, "50%"))
+    check("起始与末尾位置相同导致没有加密区间时给出说明",
+          same.get("ok") is False and "没有可加密的空间" in same.get("error", ""),
+          same.get("error"))
+    outside = threshold.encrypt_data(
+        public_key, material(4096), size_choice=threshold.ZEBRA,
+        zebra=threshold.ZebraParams("0%", 1, 1, "120%"))
+    check("百分比位置超出 0~100 时给出说明",
+          outside.get("ok") is False and "0 到 100" in outside.get("error", ""),
+          outside.get("error"))
+    zero_width = threshold.encrypt_data(
+        public_key, material(4096), size_choice=threshold.ZEBRA,
+        zebra=threshold.ZebraParams("0%", 0, 1, "100%"))
+    check("黑线宽度为 0 时给出说明",
+          zero_width.get("ok") is False and "至少为 1" in zero_width.get("error", ""),
+          zero_width.get("error"))
+
+    sign_message = b"threshold .sign read"
+    signed = threshold.threshold_sign(sign_message, shares)
+    signature = signed["signature"]
+    root = tempfile.mkdtemp(prefix="tss_zebra_sign_")
+    try:
+        plain_path = os.path.join(root, "plain.sign")
+        threshold.save_signature(plain_path, signature)
+        check("threshold.read_signature 读回保存的 .sign 与原签名一致",
+              threshold.read_signature(plain_path) == signature)
+        padded_path = os.path.join(root, "padded.sign")
+        with open(padded_path, "w", encoding="utf-8-sig", newline="") as stream:
+            stream.write("\r\n  " + signature.upper() + " \t\r\n\n")
+        padded = threshold.read_signature(padded_path)
+        check(".sign 允许首尾换行、空白与 BOM，规范化后验签通过",
+              padded == signature
+              and threshold.threshold_verify(public_key, sign_message, padded) is True)
+        bad_cases = (
+            ("short.sign", "ab" * 64, "130"),
+            ("nonhex.sign", "zz" * 65, "非十六进制"),
+            ("empty.sign", " \r\n\t", "130"),
+            ("binary.sign", b"\xff\xfe\x00", "UTF-8"),
+        )
+        bad_results = []
+        for name, content, expected_word in bad_cases:
+            bad_path = os.path.join(root, name)
+            if isinstance(content, bytes):
+                with open(bad_path, "wb") as stream:
+                    stream.write(content)
+            else:
+                with open(bad_path, "w", encoding="utf-8", newline="") as stream:
+                    stream.write(content)
+            try:
+                threshold.read_signature(bad_path)
+                bad_results.append((name, "没有拒绝"))
+            except ValueError as exc:
+                bad_results.append((name, str(exc)))
+                if expected_word not in str(exc):
+                    bad_results.append((name, "原因没提到 " + expected_word))
+        check("非法 .sign 内容（长度、非十六进制、空白、非文本）被拒绝并说明原因",
+              len(bad_results) == len(bad_cases)
+              and all(isinstance(item[1], str) and "没有拒绝" not in item[1]
+                      and "原因没提到" not in item[1] for item in bad_results),
+              bad_results)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -1664,6 +1965,35 @@ def test_lattice():
             raised = True
         check("LWE：两次输入的新口令不一致时明确报错", raised)
 
+        pwd_path = os.path.join(root, "pwd-page.lwepk")
+        saved_plain = lattice.save_secret(pwd_path, params, keys)
+        check("LWE 口令页：写出的无口令私钥判定为没有口令",
+              lattice.secret_is_encrypted(saved_plain) is False)
+        saved_locked2 = lattice.save_secret(pwd_path, params, keys, password="旧口令")
+        check("LWE 口令页：添加口令后文件判定为带口令",
+              lattice.secret_is_encrypted(saved_locked2) is True)
+        pwd_params, pwd_keys = lattice.load_secret(pwd_path, password="旧口令")
+        rotated_target = lattice.save_secret(pwd_path, pwd_params, pwd_keys, password="新口令")
+        wrong_old = False
+        try:
+            lattice.load_secret(pwd_path, password="旧口令")
+        except ValueError:
+            wrong_old = True
+        check("LWE 口令页：修改口令后旧口令失效、新口令可读",
+              rotated_target == pwd_path and wrong_old
+              and np.array_equal(
+                  lattice.load_secret(pwd_path, password="新口令")[1]["s"], keys["s"]))
+        lattice.save_secret(pwd_path, pwd_params, pwd_keys, password="")
+        check("LWE 口令页：去除口令后文件不再带口令并能无口令读回",
+              lattice.secret_is_encrypted(pwd_path) is False
+              and np.array_equal(lattice.load_secret(pwd_path)[1]["s"], keys["s"]))
+        raised = False
+        try:
+            lattice.secret_is_encrypted(saved_public)
+        except ValueError:
+            raised = True
+        check("LWE 口令页：公钥文件不能当作私钥判断口令", raised)
+
         raised = False
         try:
             lattice.load_secret(saved_public)
@@ -1791,6 +2121,86 @@ def test_lattice():
         except ValueError:
             raised = True
         check("LWE 文件：改动密文后 AES-GCM 报错", raised)
+        check("LWE 旧 LWEF1：整文件密文仍是 version 1 头且不含新字段",
+              result["header"]["version"] == 1
+              and "segments" not in result["header"]
+              and "mode" not in result["header"]
+              and same, result["header"].get("version"))
+
+        partial_payload = bytes((i * 37 + 11) % 256 for i in range(4096))
+        partial_source = os.path.join(root, "partial.bin")
+        with open(partial_source, "wb") as stream:
+            stream.write(partial_payload)
+        partial_encrypted = os.path.join(root, "partial.lwefile")
+        partial_result = lattice.kem_encrypt_file(
+            params, keys, partial_source, partial_encrypted, size_choice="10单位")
+        partial_restored = os.path.join(root, "partial.out")
+        partial_written = lattice.kem_decrypt_file(
+            keys["s"], partial_encrypted, partial_restored)
+        with open(partial_restored, "rb") as stream:
+            partial_bytes = stream.read()
+        with open(partial_encrypted, "rb") as stream:
+            partial_raw = stream.read()
+        check("LWE 部分加密：头部记录范围、后半段保持明文、解密逐字节一致",
+              partial_result["header"]["version"] == 2
+              and partial_result["header"]["mode"] == "prefix"
+              and partial_result["header"]["segments"]
+              == [[0, 10 * lattice.UNIT_BYTES]]
+              and partial_raw.endswith(partial_payload[10 * lattice.UNIT_BYTES:])
+              and partial_bytes == partial_payload
+              and partial_written == len(partial_payload),
+              partial_result["header"])
+
+        custom_encrypted = os.path.join(root, "custom.lwefile")
+        custom_result = lattice.kem_encrypt_file(
+            params, keys, partial_source, custom_encrypted,
+            size_choice=lattice.CUSTOM_UNITS, custom_units=3)
+        custom_restored = os.path.join(root, "custom.out")
+        lattice.kem_decrypt_file(keys["s"], custom_encrypted, custom_restored)
+        with open(custom_restored, "rb") as stream:
+            custom_bytes = stream.read()
+        check("LWE 其他长度：自定义 3 单位写进头部并解密一致",
+              custom_result["header"]["units"] == 3
+              and custom_result["header"]["segments"] == [[0, 3 * lattice.UNIT_BYTES]]
+              and custom_bytes == partial_payload,
+              custom_result["header"]["segments"])
+
+        zebra = lattice.ZebraParams("0%", 1, 2, "90%")
+        zebra_encrypted = os.path.join(root, "zebra.lwefile")
+        zebra_result = lattice.kem_encrypt_file(
+            params, keys, partial_source, zebra_encrypted,
+            size_choice=lattice.ZEBRA, zebra=zebra)
+        zebra_restored = os.path.join(root, "zebra.out")
+        lattice.kem_decrypt_file(keys["s"], zebra_encrypted, zebra_restored)
+        with open(zebra_restored, "rb") as stream:
+            zebra_bytes = stream.read()
+        check("LWE 斑马线：头部记录参数与范围、解密逐字节一致",
+              zebra_result["header"]["version"] == 2
+              and zebra_result["header"]["mode"] == "zebra"
+              and zebra_result["header"]["zebra"]
+              == {"begin": "0%", "width": 1, "number": 2, "end": "90%"}
+              and zebra_result["header"]["layout"] == [0, 112, 3462, 2, 410]
+              and zebra_result["header"]["segments"] == [[0, 112], [3574, 112]]
+              and zebra_bytes == partial_payload,
+              zebra_result["header"])
+
+        with open(partial_encrypted, "rb") as stream:
+            partial_tampered = bytearray(stream.read())
+        offset = 5
+        offset += 4 + struct.unpack(">I", partial_tampered[offset:offset + 4])[0]
+        offset += 4 + struct.unpack(">I", partial_tampered[offset:offset + 4])[0]
+        partial_tampered[offset + 4] ^= 0x01
+        partial_bad = os.path.join(root, "partial-bad.lwefile")
+        with open(partial_bad, "wb") as stream:
+            stream.write(partial_tampered)
+        partial_bad_out = os.path.join(root, "partial-bad.out")
+        raised = False
+        try:
+            lattice.kem_decrypt_file(keys["s"], partial_bad, partial_bad_out)
+        except ValueError:
+            raised = True
+        check("LWE 部分加密：改动加密段会被 AES-GCM 拒绝且不留下明文",
+              raised and not os.path.exists(partial_bad_out))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -1867,6 +2277,171 @@ def test_lattice():
           np.array_equal(closest, np.array([6, 8])), closest)
 
 
+def test_zebra_small_file_parity():
+    """原版回退：斑马线放不下时压成一根黑线，宽度向上取整到 112 的倍数。"""
+    import numpy as np
+
+    check("原版回退保留向上取整的黑线宽度且尾部归零",
+          aes.zebra_layout(300, "0%", "100%", 11, 31)
+          == aes.ZebraLayout(0, 336, 0, 1, 0))
+    check("原版回退 begin>0 时只从 begin 连续加密到文件尾",
+          aes.zebra_layout(300, "20%", "100%", 11, 31)
+          == aes.ZebraLayout(60, 336, 0, 1, 0))
+    check("原版回退宽度可越过请求末尾但仍留在文件内",
+          aes.zebra_layout(4096, "0%", "1%", 1, 1)
+          == aes.ZebraLayout(0, 112, 0, 1, 3984))
+
+    cases = (
+        ("300B 0%/100% width11 count31", 300, "0%", "100%", 11, 31,
+         [0, 336, 0, 1, 0], [[0, 300]]),
+        ("300B 20%/100% width11 count31", 300, "20%", "100%", 11, 31,
+         [60, 336, 0, 1, 0], [[60, 240]]),
+        ("1213B(_水印.png 同尺寸) 0%/100% width11 count31", 1213, "0%", "100%", 11, 31,
+         [0, 1232, 0, 1, 0], [[0, 1213]]),
+        ("2KB 0%/100% width11 count31", 2048, "0%", "100%", 11, 31,
+         [0, 2128, 0, 1, 0], [[0, 2048]]),
+        ("20KB 0%/100% width11 count31", 20480, "0%", "100%", 11, 31,
+         [0, 20496, 0, 1, 0], [[0, 20480]]),
+        ("4096B 10%/100% width11 count31", 4096, "10%", "100%", 11, 31,
+         [410, 3696, 0, 1, 0], [[410, 3686]]),
+        ("4096B 0%/1% width1 count1 向上取整越过请求末尾", 4096, "0%", "1%", 1, 1,
+         [0, 112, 0, 1, 3984], [[0, 112]]),
+        ("4096B 10%/50% width11 count31 向上取整越过请求末尾", 4096, "10%", "50%", 11, 31,
+         [410, 1680, 0, 1, 2006], [[410, 1680]]),
+        ("20B 10%/100% width1 count1 回退黑线超过文件尾", 20, "10%", "100%", 1, 1,
+         [2, 112, 0, 1, 0], [[2, 18]]),
+        ("4096B 0%/90% width1 count2 正常多根黑线不走回退", 4096, "0%", "90%", 1, 2,
+         [0, 112, 3462, 2, 410], [[0, 112], [3574, 112]]),
+    )
+
+    root = tempfile.mkdtemp(prefix="zebra_parity_")
+    try:
+        key = b"0123456789abcdef"
+        rsa_pair = rsa.generate_key_pair(1024)
+        rsa_unit = rsa_pair.bits // 8
+        alice = ecc.generate_key_pair()
+        bob = ecc.generate_key_pair()
+        lwe_params = lattice.LweParams(128, 256, 12289, 3.2)
+        lwe_keys = lattice.keygen(lwe_params, np.random.default_rng(2026))
+        group = threshold.generate_dealer_key(3, 5)
+        shares = group["shares"][:3]
+        group_public = group["group_public_key"]
+
+        for index, (label, size, begin, end, width, number,
+                    layout_values, spans) in enumerate(cases):
+            data = bytes((i * 37 + 11) % 256 for i in range(size))
+            source = os.path.join(root, "case_%d.bin" % index)
+            with open(source, "wb") as stream:
+                stream.write(data)
+            original = aes.zebra_layout(size, begin, end, width, number)
+            rsa_original = rsa.zebra_layout(size, begin, end, width, number)
+            check("%s：原版 tag 布局" % label,
+                  list(original) == layout_values
+                  and list(rsa_original) == layout_values
+                  and original == aes.ZebraLayout(*layout_values),
+                  (original, rsa_original, layout_values))
+
+            aes_report = aes.encrypt_target(
+                source, key, size_choice=aes.ZEBRA,
+                zebra=aes.ZebraParams(begin, width, number, end))
+            aes_result = aes_report.results[0]
+            aes_out = (aes.decrypt_target(aes_result.output, key).results[0]
+                       if aes_result.ok else None)
+            aes_bytes = b""
+            if aes_out is not None and aes_out.ok:
+                with open(aes_out.output, "rb") as stream:
+                    aes_bytes = stream.read()
+            check("%s：AES 斑马线往返逐字节一致且后缀保留原版布局"
+                  % label,
+                  aes_result.ok and aes_out is not None and aes_out.ok
+                  and aes_bytes == data
+                  and aes.read_zebra_suffix(aes_result.output) == original,
+                  aes_result.detail or (aes_out.detail if aes_out else None)
+                  or aes.read_zebra_suffix(aes_result.output))
+
+            rsa_report = rsa.encrypt_target(
+                source, rsa_pair.public_pem, size_choice=rsa.ZEBRA,
+                zebra=rsa.ZebraParams(begin, width, number, end))
+            rsa_result = rsa_report.results[0]
+            rsa_out = (rsa.decrypt_target(rsa_result.output, rsa_pair.private_pem).results[0]
+                       if rsa_result.ok else None)
+            rsa_bytes = b""
+            if rsa_out is not None and rsa_out.ok:
+                with open(rsa_out.output, "rb") as stream:
+                    rsa_bytes = stream.read()
+            encrypted_plain = min(original.black_width, size - original.begin)
+            expected_rsa_cipher = ((encrypted_plain + rsa.BLOCK_SIZE - 1)
+                                   // rsa.BLOCK_SIZE) * rsa_unit
+            expected_rsa_layout = rsa.ZebraFileLayout(
+                original.begin, expected_rsa_cipher, original.white_width,
+                original.number, original.end, rsa_unit)
+            check("%s：RSA 斑马线往返逐字节一致且后缀记录实际密文宽度"
+                  % label,
+                  rsa_result.ok and rsa_out is not None and rsa_out.ok
+                  and rsa_bytes == data
+                  and rsa.read_zebra_suffix(rsa_result.output) == expected_rsa_layout,
+                  rsa_result.detail or (rsa_out.detail if rsa_out else None)
+                  or rsa.read_zebra_suffix(rsa_result.output))
+
+            ecc_report = ecc.encrypt_target(
+                source, bob.public_pem, alice.private_pem, size_choice=ecc.ZEBRA,
+                zebra=ecc.ZebraParams(begin, width, number, end))
+            ecc_result = ecc_report.results[0]
+            ecc_out = (ecc.decrypt_target(ecc_result.output, alice.public_pem,
+                                          bob.private_pem).results[0]
+                       if ecc_result.ok else None)
+            ecc_bytes = b""
+            if ecc_out is not None and ecc_out.ok:
+                with open(ecc_out.output, "rb") as stream:
+                    ecc_bytes = stream.read()
+            check("%s：ECC 斑马线往返逐字节一致且后缀保留原版布局" % label,
+                  ecc_result.ok and ecc_out is not None and ecc_out.ok
+                  and ecc_bytes == data
+                  and ecc.read_zebra_suffix(ecc_result.output) == original,
+                  ecc_result.detail or (ecc_out.detail if ecc_out else None)
+                  or ecc.read_zebra_suffix(ecc_result.output))
+
+            lwe_encrypted = os.path.join(root, "case_%d.lwefile" % index)
+            lwe_restored = os.path.join(root, "case_%d.lwe.out" % index)
+            lwe_result = lattice.kem_encrypt_file(
+                lwe_params, lwe_keys, source, lwe_encrypted,
+                size_choice=lattice.ZEBRA,
+                zebra=lattice.ZebraParams(begin, width, number, end))
+            lattice.kem_decrypt_file(lwe_keys["s"], lwe_encrypted, lwe_restored)
+            with open(lwe_restored, "rb") as stream:
+                lwe_bytes = stream.read()
+            lwe_header = lwe_result["header"]
+            check("%s：LWE 斑马线往返逐字节一致，layout 同原版、segments 裁在文件内" % label,
+                  lwe_bytes == data
+                  and lwe_header.get("layout") == layout_values
+                  and lwe_header.get("segments") == spans,
+                  (lwe_header.get("layout"), lwe_header.get("segments"), spans))
+
+            tss_package = threshold.encrypt_data(
+                group_public, data, chunk_size=8192, size_choice=threshold.ZEBRA,
+                zebra=threshold.ZebraParams(begin, width, number, end))
+            tss_bytes = b""
+            if tss_package.get("ok") is True:
+                tss_bytes = threshold.package_to_bytes(tss_package)
+                tss_restored = threshold.decrypt_data(
+                    threshold.package_from_bytes(tss_bytes), shares)
+            else:
+                tss_restored = {}
+            check("%s：TSS 斑马线往返逐字节一致，layout 同原版、segments 裁在文件内" % label,
+                  tss_package.get("ok") is True
+                  and tss_package.get("layout") == layout_values
+                  and tss_package.get("segments") == spans
+                  and tss_package.get("zebra") == {
+                      "begin": str(begin), "width": int(width),
+                      "number": int(number), "end": str(end)}
+                  and tss_restored.get("ok") is True
+                  and tss_restored.get("data") == data,
+                  tss_package.get("error") or tss_restored.get("error")
+                  or (tss_package.get("layout"), tss_package.get("segments"), spans))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_mlkem():
     """ML-KEM 标准算法：pqcrypto 的封装解封装一致性与密钥、密文长度。"""
     try:
@@ -1896,6 +2471,173 @@ def test_mlkem():
     wrong_secret = ml_kem_768.keygen()[1]
     check("ML-KEM：错误私钥解封装得到不同的共享密钥",
           ml_kem_768.decaps(wrong_secret, ciphertext) != shared)
+
+
+def test_mldsa():
+    """ML-DSA 标准签名：三组参数的长度、签名验签、篡改失败、文本格式与缺库错误。"""
+    from app.core import mldsa as module
+    if not module.available():
+        error = None
+        try:
+            module.keygen()
+        except module.MlDsaUnavailableError as exc:
+            error = exc
+        check("ML-DSA：缺 pqcrypto 时抛出的中文错误",
+              error is not None and "pqcrypto" in str(error)
+              and any("\u4e00" <= char <= "\u9fff" for char in str(error)), error)
+        return
+
+    check("ML-DSA：默认参数集是 ML-DSA-65", module.DEFAULT_ALGORITHM == "ML-DSA-65")
+    check("ML-DSA：可选 ML-DSA-44、65、87",
+          module.ALGORITHMS == ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"),
+          module.ALGORITHMS)
+    pairs = {}
+    signed = {}
+    for name, public_length, secret_length, signature_length in (
+            ("ML-DSA-44", 1312, 2560, 2420),
+            ("ML-DSA-65", 1952, 4032, 3309),
+            ("ML-DSA-87", 2592, 4896, 4627)):
+        sizes = module.PARAMETERS[name]
+        pair = module.keygen(name)
+        pairs[name] = pair
+        check("%s：公钥、私钥长度是 %d / %d 字节"
+              % (name, public_length, secret_length),
+              (len(pair.public_key), len(pair.secret_key),
+               pair.public_bytes, pair.secret_bytes)
+              == (public_length, secret_length, public_length, secret_length),
+              (len(pair.public_key), len(pair.secret_key)))
+        check("%s：参数长度表与实测一致" % name,
+              sizes == module.ParameterSizes(public_length, secret_length,
+                                             signature_length), sizes)
+        message = ("ML-DSA 逻辑测试 " + name).encode("utf-8") + b"\x00\xff"
+        result = module.sign(pair.secret_key, message, name)
+        signed[name] = result
+        check("%s：签名长度 %d 字节且 Base64 可还原"
+              % (name, signature_length),
+              len(result.signature) == result.signature_bytes == signature_length
+              and base64.b64decode(result.signature_b64) == result.signature,
+              (len(result.signature), result.signature_bytes))
+        check("%s：密钥生成与签名耗时是非负毫秒数" % name,
+              pair.elapsed_ms >= 0 and result.elapsed_ms >= 0,
+              (pair.elapsed_ms, result.elapsed_ms))
+        verdict = module.verify(pair.public_key, message, result.signature, name)
+        check("%s：密钥生成→签名→验签通过" % name,
+              verdict.ok is True and verdict.elapsed_ms >= 0, verdict)
+        check("%s：验签报告公钥、签名长度与耗时" % name,
+              verdict.public_bytes == public_length
+              and verdict.signature_bytes == signature_length
+              and verdict.elapsed_ms >= 0, verdict)
+
+    pair = pairs["ML-DSA-65"]
+    result = signed["ML-DSA-65"]
+    message = "ML-DSA 逻辑测试 ML-DSA-65".encode("utf-8") + b"\x00\xff"
+    tampered_message = bytes([message[0] ^ 0x01]) + message[1:]
+    tampered_signature = bytes([result.signature[0] ^ 0x01]) + result.signature[1:]
+    check("ML-DSA-65：原文改一个字节后验签失败",
+          module.verify(pair.public_key, tampered_message,
+                        result.signature).ok is False)
+    check("ML-DSA-65：签名改一个字节后验签失败",
+          module.verify(pair.public_key, message,
+                        tampered_signature).ok is False)
+    wrong_public = module.keygen("ML-DSA-65").public_key
+    check("ML-DSA-65：另一把合法公钥验签失败",
+          module.verify(wrong_public, message, result.signature).ok is False)
+
+    text_result = module.sign_text("第一行\n第二行\n", pair.secret_key)
+    check("ML-DSA-65：文字按 UTF-8 原文签名且保留结尾换行",
+          module.verify_text("第一行\n第二行\n", text_result.signature,
+                             pair.public_key).ok is True
+          and module.verify_text("第一行\n第二行", text_result.signature,
+                                 pair.public_key).ok is False)
+
+    with tempfile.TemporaryDirectory() as root:
+        public_path = os.path.join(root, "demo.mldsapub")
+        private_path = os.path.join(root, "demo.mldsask")
+        signature_path = os.path.join(root, "demo.sign")
+        file_path = os.path.join(root, "message.bin")
+        module.save_public_key(public_path, pair.algorithm, pair.public_key)
+        module.save_private_key(private_path, pair.algorithm, pair.secret_key)
+        with open(public_path, "r", encoding="ascii") as stream:
+            public_text = stream.read()
+        with open(private_path, "r", encoding="ascii") as stream:
+            private_text = stream.read()
+        loaded_public = module.read_public_key(public_path)
+        loaded_private = module.read_private_key(private_path)
+        check("ML-DSA：公钥保存为带参数集头的 ASCII 文本",
+              "-----BEGIN ML-DSA-65 PUBLIC KEY-----" in public_text
+              and loaded_public.algorithm == "ML-DSA-65"
+              and loaded_public.key == pair.public_key)
+        check("ML-DSA：私钥保存为带参数集头的 ASCII 文本",
+              "-----BEGIN ML-DSA-65 PRIVATE KEY-----" in private_text
+              and loaded_private.algorithm == "ML-DSA-65"
+              and loaded_private.key == pair.secret_key)
+        check("ML-DSA：重新载入公钥私钥后仍能签名验签",
+              module.verify(loaded_public.key, message,
+                            module.sign(loaded_private.key, message,
+                                        loaded_private.algorithm).signature,
+                            loaded_public.algorithm).ok is True)
+        module.save_signature(signature_path, result.signature_b64)
+        with open(signature_path, "r", encoding="ascii") as stream:
+            saved_signature = stream.read()
+        check("ML-DSA：.sign 文件是无换行的 Base64 文本",
+              saved_signature == result.signature_b64
+              and "\n" not in saved_signature
+              and module.read_signature(signature_path) == result.signature)
+        with open(file_path, "wb") as stream:
+            stream.write(message)
+        file_result = module.sign_file(file_path, loaded_private.key,
+                                       loaded_private.algorithm)
+        check("ML-DSA：文件签名验签通过，改一字节后失败",
+              module.verify_file(file_path, file_result.signature,
+                                 loaded_public.key, loaded_public.algorithm).ok is True)
+        with open(file_path, "wb") as stream:
+            stream.write(tampered_message)
+        check("ML-DSA：文件改一个字节后验签失败",
+              module.verify_file(file_path, file_result.signature,
+                                 loaded_public.key, loaded_public.algorithm).ok is False)
+        try:
+            module.decode_public_key(private_text)
+        except ValueError as exc:
+            wrong_kind_rejected = "公钥" in str(exc)
+        else:
+            wrong_kind_rejected = False
+        check("ML-DSA：把私钥文本当公钥读入会被拒绝", wrong_kind_rejected)
+
+    import builtins
+    import importlib
+
+    original_import = builtins.__import__
+
+    def blocked_import(name, *args, **kwargs):
+        if name == "pqcrypto" or name.startswith("pqcrypto."):
+            raise ImportError("模拟未安装 pqcrypto")
+        return original_import(name, *args, **kwargs)
+
+    builtins.__import__ = blocked_import
+    try:
+        importlib.reload(module)
+        check("ML-DSA：缺 pqcrypto 时模块仍可导入且标记不可用",
+              not module.available(), module.available())
+        errors = []
+        for call in (module.keygen,
+                     lambda: module.sign(b"", b""),
+                     lambda: module.verify(b"", b"", b"")):
+            try:
+                call()
+            except module.MlDsaUnavailableError as exc:
+                errors.append(str(exc))
+        note = module.dependency_error()
+        check("ML-DSA：缺 pqcrypto 时 keygen/sign/verify 都抛中文错误",
+              len(errors) == 3
+              and all("pqcrypto" in item and "pip install pqcrypto" in item
+                      and any("\u4e00" <= char <= "\u9fff" for char in item)
+                      for item in errors), errors)
+        check("ML-DSA：缺库提示说明未安装及安装方法",
+              "未安装" in note and "pip install pqcrypto" in note, note)
+    finally:
+        builtins.__import__ = original_import
+        importlib.reload(module)
+    check("ML-DSA：恢复 pqcrypto 后后端重新可用", module.available())
 
 
 HELP_KEYWORDS = {
@@ -2003,6 +2745,8 @@ def main():
     test_threshold()
     print("\n── 门限签名文件 ──")
     test_threshold_sign_file()
+    print("\n── 门限斑马线区间与签名文件 ──")
+    test_threshold_zebra_ranges_and_signature_file()
     print("\n── 图像隐写 ──")
     test_stego()
     print("\n── 图像处理与标签 ──")
@@ -2023,8 +2767,12 @@ def main():
     test_shamir()
     print("\n── 格密码 ──")
     test_lattice()
+    print("\n── 斑马线小文件回退：五页对齐原版 ──")
+    test_zebra_small_file_parity()
     print("\n── ML-KEM 标准算法 ──")
     test_mlkem()
+    print("\n── ML-DSA 数字签名 ──")
+    test_mldsa()
     print("\n── 帮助正文 ──")
     test_help_texts()
     print("\n── 帮助索引 ──")

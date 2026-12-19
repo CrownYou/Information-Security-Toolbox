@@ -3,7 +3,7 @@
 import time
 
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QSpinBox,
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSizePolicy, QSpinBox,
     QWidget,
 )
 
@@ -12,16 +12,9 @@ from app.pages.base import PageBase
 from app.tasks import run_async
 from app.theme import C, SPACE
 from app.widgets import (
-    Card, PathField, TextArea, copy_with_toast, form_grid, form_row, hint, make_button,
+    Card, PathField, TextArea, copy_with_toast, form_grid, hint, make_button,
     muted, show_toast,
 )
-
-
-def _password_edit(placeholder):
-    edit = QLineEdit()
-    edit.setEchoMode(QLineEdit.EchoMode.Password)
-    edit.setPlaceholderText(placeholder)
-    return edit
 
 
 def _format_vector(values, count):
@@ -83,7 +76,8 @@ class LweKeyPage(PageBase):
             "这是公钥加密，属于非对称密码，密钥分公私两半。"
             "A 均匀随机，s 均匀随机，e 服从离散高斯，b = A·s + e (mod q)。"
             "公钥是 (A, b)，存 .lwepub；私钥是 s，存 .lwepk。两个文件分开保存，"
-            "公钥可以发给别人，私钥不要发。")
+            "公钥可以发给别人，私钥不要发。私钥默认不带口令，需要加、去、改口令时"
+            "到「LWE 私钥设置使用密码」页操作。")
 
         self.params = None
         self.keys = None
@@ -170,30 +164,23 @@ class LweKeyPage(PageBase):
         self.secret_field.set_path(lattice.default_secret_path())
         save_card.add(self.secret_field)
 
-        self.secret_password = _password_edit("可留空表示不加密")
-        self.secret_password_confirm = _password_edit("再次输入私钥口令")
-        save_card.add(form_row("私钥口令", self.secret_password))
-        save_card.add(form_row("确认私钥口令", self.secret_password_confirm))
-
         save_row = QHBoxLayout()
         save_row.setSpacing(SPACE["sm"])
-        save_row.addWidget(make_button("保存公钥", "primary", self._save_public))
-        save_row.addWidget(make_button("保存私钥", "primary", self._save_secret))
+        self.save_button = make_button("保存到文件", "primary", self._save_both)
+        save_row.addWidget(self.save_button)
         save_row.addStretch(1)
         save_holder = QWidget()
         save_holder.setLayout(save_row)
         save_card.add(save_holder)
 
-        self.pub_message = QLabel("")
-        self.pub_message.setWordWrap(True)
-        save_card.add(self.pub_message)
-        self.sec_message = QLabel("")
-        self.sec_message.setWordWrap(True)
-        save_card.add(self.sec_message)
+        self.save_message = QLabel("")
+        self.save_message.setWordWrap(True)
+        save_card.add(self.save_message)
         save_card.add(hint("两个文件内容严格分开：.lwepub 只有 params、sigma、A、b，"
                            ".lwepk 只有 params、sigma、s。公钥文件里绝对没有 s，可以放心发给别人；"
-                           "私钥文件是敏感内容。给私钥设置口令时，.lwepk 改用 Encrypted: "
-                           "文本容器保存，载入时需要输入同一口令。同名文件会被覆盖。"))
+                           "私钥文件是敏感内容，一次保存会按上面的两个路径分别写出公钥和私钥，"
+                           "私钥默认不带口令。需要加、去、改口令时到「LWE 私钥设置使用密码」页，"
+                           "那边会用 Encrypted: 文本容器保存 .lwepk。同名文件会被覆盖。"))
 
         self.n_value.valueChanged.connect(self._sync_m)
         self.sigma_value.valueChanged.connect(self._sync_sigma)
@@ -286,41 +273,31 @@ class LweKeyPage(PageBase):
         self._say(self.status, "私钥已复制（%d 个字符）；这是敏感内容，别发给别人"
                   % len(text), C.warning)
 
-    def _save_public(self):
+    def _save_both(self):
         if self.params is None or self.keys is None:
-            self._say(self.pub_message, "保存失败：请先生成密钥", C.danger)
+            self._say(self.save_message, "保存失败：请先生成密钥", C.danger)
             return
-        path = self.public_field.path()
-        if not path:
-            self._say(self.pub_message, "保存失败：请先填写公钥保存位置", C.danger)
+        public_path = self.public_field.path()
+        secret_path = self.secret_field.path()
+        if not public_path or not secret_path:
+            self._say(self.save_message, "保存失败：请先填写公钥和私钥的保存位置", C.danger)
             return
         try:
-            target = lattice.save_public(path, self.params, self.keys)
+            public_target = lattice.save_public(public_path, self.params, self.keys)
         except (OSError, ValueError) as exc:
-            self._say(self.pub_message, "保存失败：%s" % exc, C.danger)
+            self._say(self.save_message, "保存失败：公钥没写成：%s" % exc, C.danger)
             return
-        self.public_field.set_path(target)
-        self._say(self.pub_message, "公钥已保存到 %s（只含 A、b，不含 s，可以发给别人）"
-                  % target, C.success)
-        show_toast(self, "公钥已保存")
-
-    def _save_secret(self):
-        if self.params is None or self.keys is None:
-            self._say(self.sec_message, "保存失败：请先生成密钥", C.danger)
-            return
-        path = self.secret_field.path()
-        if not path:
-            self._say(self.sec_message, "保存失败：请先填写私钥保存位置", C.danger)
-            return
-        password = self.secret_password.text()
         try:
-            lattice.check_password_pair(password, self.secret_password_confirm.text())
-            target = lattice.save_secret(path, self.params, self.keys, password=password)
+            secret_target = lattice.save_secret(secret_path, self.params, self.keys)
         except (OSError, ValueError) as exc:
-            self._say(self.sec_message, "保存失败：%s" % exc, C.danger)
+            self.public_field.set_path(public_target)
+            self._say(self.save_message,
+                      "公钥已保存到 %s，但私钥保存失败：%s" % (public_target, exc), C.danger)
             return
-        self.secret_field.set_path(target)
-        state = "已用口令加密" if password else "未设置口令"
-        self._say(self.sec_message, "私钥已保存到 %s（%s）；这是敏感内容，别发给别人"
-                  % (target, state), C.warning)
-        show_toast(self, "私钥已保存")
+        self.public_field.set_path(public_target)
+        self.secret_field.set_path(secret_target)
+        self._say(self.save_message,
+                  "公钥已保存到 %s（只含 A、b，不含 s，可以发给别人）；"
+                  "私钥已保存到 %s（未设置口令，敏感内容别发给别人）"
+                  % (public_target, secret_target), C.success)
+        show_toast(self, "两个密钥文件已保存")

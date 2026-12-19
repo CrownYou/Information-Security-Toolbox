@@ -15,6 +15,7 @@ from app.widgets import (
 )
 
 CUSTOM = "自定义"
+MAX_UI_BITS = 4096
 
 
 def _labeled_row(title, widget):
@@ -63,9 +64,10 @@ class RsaKeyPage(PageBase):
         self.bits = QComboBox()
         self.bits.addItems([str(bits) for bits in rsa.BITS_CHOICES] + [CUSTOM])
         self.custom_bits = QSpinBox()
-        self.custom_bits.setRange(rsa.MIN_BITS, 8192)
+        self.custom_bits.setRange(rsa.MIN_BITS, MAX_UI_BITS)
         self.custom_bits.setSingleStep(256)
         self.custom_bits.setValue(3072)
+        self.custom_bits.setToolTip("自定义位数最多 %d 位" % MAX_UI_BITS)
         self.custom_bits.setEnabled(False)
 
         param_row = QHBoxLayout()
@@ -88,21 +90,9 @@ class RsaKeyPage(PageBase):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         setup.add(self.status)
-        setup.add(hint("原版默认 1024 位，也可以填任意不小于 1024 的长度；这里的自定义项上限 8192 位，"
-                       "位数越大生成越慢，生成过程放在后台线程，界面不会卡住。"))
-
-        content = Card("密钥内容")
-        self.add_widget(content)
-        self.public_view = TextArea(200, read_only=True)
-        self.private_view = TextArea(200, read_only=True)
-        content_row = QHBoxLayout()
-        content_row.setSpacing(SPACE["md"])
-        content_row.addWidget(_labeled_area("公钥（PEM）", self.public_view, self._copy_public), 1)
-        content_row.addWidget(_labeled_area("私钥（PEM）", self.private_view, self._copy_private), 1)
-        content_holder = QWidget()
-        content_holder.setLayout(content_row)
-        content.add(content_holder)
-        content.add(hint("这里的私钥没有口令；要加口令请用「RSA 私钥设置密码」页。"))
+        setup.add(hint("原版默认 1024 位，也可以填任意不小于 1024 的长度；这里的自定义项最多 %d 位，"
+                       "超过的值会被拒绝；位数越大生成越慢，生成过程放在后台线程，界面不会卡住。"
+                       % MAX_UI_BITS))
 
         save = Card("保存到文件")
         self.add_widget(save)
@@ -125,8 +115,22 @@ class RsaKeyPage(PageBase):
         save.add(hint("原版固定保存到当前目录的 keys\\RSA_public_key_<位数>.pem 与 "
                       "RSA_private_key_<位数>.pem，这里的默认路径相同；同名文件会被直接覆盖。"))
 
+        content = Card("密钥内容")
+        self.add_widget(content)
+        self.public_view = TextArea(200, read_only=True)
+        self.private_view = TextArea(200, read_only=True)
+        content_row = QHBoxLayout()
+        content_row.setSpacing(SPACE["md"])
+        content_row.addWidget(_labeled_area("公钥（PEM）", self.public_view, self._copy_public), 1)
+        content_row.addWidget(_labeled_area("私钥（PEM）", self.private_view, self._copy_private), 1)
+        content_holder = QWidget()
+        content_holder.setLayout(content_row)
+        content.add(content_holder)
+        content.add(hint("这里的私钥没有口令；要加口令请用「RSA 私钥设置密码」页。"))
+
         self.bits.currentTextChanged.connect(self._sync_bits)
         self.custom_bits.valueChanged.connect(self._sync_default_paths)
+        self.custom_bits.lineEdit().textChanged.connect(self._custom_bits_text_changed)
         self._sync_bits()
         try:
             pair = rsa.generate_key_pair(rsa.DEFAULT_BITS)
@@ -141,10 +145,18 @@ class RsaKeyPage(PageBase):
         self.status.setText(text)
         self.status.setStyleSheet("color: %s;" % (color or C.text_muted))
 
+    def _custom_bits_text_changed(self, text):
+        digits = text.replace(",", "").strip()
+        if digits.isdigit() and int(digits) > MAX_UI_BITS:
+            self._say("自定义位数最多 %d 位，超过的值会被拒绝。" % MAX_UI_BITS, C.danger)
+
     def _selected_bits(self):
         text = self.bits.currentText()
         if text == CUSTOM:
-            return rsa.check_bits(self.custom_bits.value())
+            value = self.custom_bits.value()
+            if value > MAX_UI_BITS:
+                raise ValueError("密钥长度最多 %d 位" % MAX_UI_BITS)
+            return rsa.check_bits(value)
         return rsa.check_bits(int(text))
 
     def _sync_bits(self, *_):
