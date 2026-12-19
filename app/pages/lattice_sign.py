@@ -3,7 +3,8 @@
 import os
 
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QLabel, QRadioButton, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QRadioButton, QVBoxLayout,
+    QWidget,
 )
 
 from app.core import mldsa
@@ -16,9 +17,12 @@ from app.widgets import (
 )
 
 
-PUBLIC_FILTER = "ML-DSA 公钥 (*.mldsapub);;所有文件 (*.*)"
-PRIVATE_FILTER = "ML-DSA 私钥 (*.mldsask);;所有文件 (*.*)"
-SIGNATURE_FILTER = "ML-DSA 签名 (*.sign);;所有文件 (*.*)"
+PUBLIC_FILTER = "ML-DSA 公钥 (*.mldsapub)"
+PRIVATE_FILTER = "ML-DSA 私钥 (*.mldsask)"
+SIGNATURE_FILTER = "ML-DSA 签名 (*.sign)"
+PARAMETER_NOTE = (
+    "ML-DSA-44 / 65 / 87 是 NIST FIPS 204 的三组标准参数，分别对应 NIST 安全等级 "
+    "2 / 3 / 5。等级越高越安全，密钥和签名也越大、越慢；默认 ML-DSA-65。")
 
 mldsa.refresh_backends()
 PQC_AVAILABLE = any(mldsa.available(name) for name in mldsa.ALGORITHMS)
@@ -35,7 +39,7 @@ def _labeled_row(title, widget):
     layout.setSpacing(SPACE["sm"])
     label = QLabel(title)
     label.setObjectName("SectionLabel")
-    label.setFixedWidth(72)
+    label.setFixedWidth(96)
     layout.addWidget(label)
     layout.addWidget(widget, 1)
     return holder
@@ -85,6 +89,22 @@ def _sizes_text(algorithm):
             % (algorithm, sizes.public_bytes, sizes.secret_bytes, sizes.signature_bytes))
 
 
+def _all_sizes_text():
+    lines = ["三组参数的公钥 / 私钥 / 签名字节数："]
+    for name in mldsa.ALGORITHMS:
+        sizes = mldsa.PARAMETERS[name]
+        lines.append("%s：公钥 %d B｜私钥 %d B｜签名 %d B"
+                     % (name, sizes.public_bytes, sizes.secret_bytes, sizes.signature_bytes))
+    return "\n".join(lines)
+
+
+def _password_edit(placeholder):
+    edit = QLineEdit()
+    edit.setEchoMode(QLineEdit.EchoMode.Password)
+    edit.setPlaceholderText(placeholder)
+    return edit
+
+
 def _private_path_for(public_path):
     base, extension = os.path.splitext(public_path)
     if extension.lower() == mldsa.PUBLIC_SUFFIX:
@@ -97,7 +117,7 @@ class LatticeSignPage(PageBase):
         super().__init__(
             "ML-DSA 数字签名与验签",
             "用 pqcrypto 的 ML-DSA-44 / ML-DSA-65 / ML-DSA-87 做后量子数字签名，默认 ML-DSA-65。"
-            "左侧选文字或文件、用私钥生成 Base64 签名；右侧用公钥验签并显示通过或未通过。")
+            "私钥可设口令；左侧选文字或文件、用私钥生成 Base64 签名；右侧用公钥验签并显示通过或未通过。")
         self.setStyleSheet(page_qss())
         self._busy = False
         self.timings = {}
@@ -119,13 +139,28 @@ class LatticeSignPage(PageBase):
             self.algorithm.setCurrentText(mldsa.DEFAULT_ALGORITHM)
         elif not available_algorithms:
             self.algorithm.setCurrentText(mldsa.DEFAULT_ALGORITHM)
+        self.algorithm.setToolTip(PARAMETER_NOTE)
         left.add(_labeled_row("参数集", self.algorithm))
+        self.parameter_help = hint(PARAMETER_NOTE)
+        left.add(self.parameter_help)
+        self.parameter_sizes_label = hint(_all_sizes_text())
+        self.parameter_sizes_label.setToolTip(
+            "ML-DSA-44 对应 NIST 安全等级 2，ML-DSA-65 对应 3，ML-DSA-87 对应 5。")
+        left.add(self.parameter_sizes_label)
 
+        self.generate_password = _password_edit("生成密钥时给私钥设置口令，留空表示不加密")
+        self.generate_password_confirm = _password_edit("再次输入生成用私钥口令")
+        self.generate_password.setToolTip("只用于即将生成的密钥对；留空表示私钥不加密。")
+        self.generate_password_confirm.setToolTip("两次输入必须一致，否则不会生成密钥。")
+        left.add(_labeled_row("私钥口令", self.generate_password))
+        left.add(_labeled_row("确认私钥口令", self.generate_password_confirm))
         self.generate_button = make_button("生成密钥对并保存…", "primary", self._generate_keypair)
         left.add(_button_row(self.generate_button))
 
         self.private_field = PathField("签名用私钥", file_filter=PRIVATE_FILTER)
         left.add(self.private_field)
+        self.sign_password = _password_edit("私钥没有口令时留空")
+        left.add(_labeled_row("私钥口令", self.sign_password))
 
         self.sign_word_radio = QRadioButton("签名文字")
         self.sign_file_radio = QRadioButton("签名文件")
@@ -170,7 +205,10 @@ class LatticeSignPage(PageBase):
             left.add(self.dependency_note)
         left.add(hint("ML-DSA 直接签完整消息：文字按 UTF-8 编码并保留换行，文件按原始字节读取，"
                       "都不先做摘要。签名是原始签名字节的 Base64；保存成 .sign 后内容与复制的一致。"
-                      "生成的私钥是不加密的文本文件，请妥善保管。"))
+                      "ML-DSA 与 LWE 是两套不同的算法：LWE 的 .lwepk 不能用于这里的签名，"
+                      "请使用本页生成的 .mldsask 私钥。生成时设置「私钥口令」后，私钥保存为 Encrypted: "
+                      "文本容器，签名时要输入同一口令；留空则私钥不加密，请妥善保管。"
+                      "已有 .mldsask 可到「ML-DSA 私钥设置使用密码」页添加、去除或修改口令。"))
 
         self.public_field = PathField("签名方公钥", file_filter=PUBLIC_FILTER)
         right.add(self.public_field)
@@ -287,10 +325,21 @@ class LatticeSignPage(PageBase):
         if not self.pqc_available or self._busy:
             return
         algorithm = self.algorithm.currentText()
+        password = self.generate_password.text()
+        try:
+            mldsa.check_password_pair(password, self.generate_password_confirm.text())
+        except ValueError as exc:
+            self._say(self.sign_message,
+                      "生成失败：%s，本次没有生成密钥。" % exc, C.danger)
+            return
+        if password and not password.strip():
+            self._say(self.sign_message,
+                      "生成失败：口令不能为空；不设口令时请把两行都留空。", C.danger)
+            return
         default_public = mldsa.default_public_path(algorithm)
         public_path, _selected = QFileDialog.getSaveFileName(
             self, "生成 ML-DSA 密钥对并保存公钥", default_public,
-            "ML-DSA 公钥 (*.mldsapub);;所有文件 (*.*)")
+            PUBLIC_FILTER)
         if not public_path:
             return
         if not os.path.splitext(public_path)[1]:
@@ -309,8 +358,9 @@ class LatticeSignPage(PageBase):
                 if folder:
                     os.makedirs(folder, exist_ok=True)
             mldsa.save_public_key(public_path, pair.algorithm, pair.public_key)
-            mldsa.save_private_key(private_path, pair.algorithm, pair.secret_key)
-            return pair, public_path, private_path
+            mldsa.save_private_key(private_path, pair.algorithm, pair.secret_key,
+                                   password=password)
+            return pair, public_path, private_path, bool(password)
 
         run_async(self, work, self._on_generated)
 
@@ -319,22 +369,27 @@ class LatticeSignPage(PageBase):
         if error is not None:
             self._say(self.sign_message, "生成或保存失败：%s" % error, C.danger)
             return
-        pair, public_path, private_path = result
+        pair, public_path, private_path, protected = result
         self.private_field.set_path(private_path)
         self.public_field.set_path(public_path)
         self._reset_verify()
         self._render_sizes(pair.algorithm)
         self.timings["keygen"] = pair.elapsed_ms
         self._render_timings()
+        password_note = ("私钥已用口令加密，签名时请在「私钥口令」输入框填入同一口令。"
+                         if protected else "私钥没有口令，签名时把「私钥口令」留空即可。")
         self._say(self.sign_message,
                   "密钥对已生成并保存：%s，公钥 %d 字节、私钥 %d 字节，耗时 %.2f ms。"
-                  "公钥已填入右侧，私钥已填入签名用私钥。"
-                  % (pair.algorithm, pair.public_bytes, pair.secret_bytes, pair.elapsed_ms),
+                  "公钥已填入右侧，私钥已填入签名用私钥。%s"
+                  % (pair.algorithm, pair.public_bytes, pair.secret_bytes, pair.elapsed_ms,
+                     password_note),
                   C.success)
 
     def _sign(self):
         if not self.pqc_available or self._busy:
             return
+        self.signature_out.clear()
+        self._refresh_actions()
         self._say(self.sign_message, "")
         text_mode = self.sign_word_radio.isChecked()
         try:
@@ -343,7 +398,7 @@ class LatticeSignPage(PageBase):
                 raise ValueError("请先选择私钥文件")
             if not os.path.isfile(path):
                 raise ValueError("私钥文件不存在：%s" % path)
-            private_key = mldsa.read_private_key(path)
+            private_key = mldsa.read_private_key(path, self.sign_password.text())
             if text_mode:
                 text = self.sign_text.toPlainText()
                 if not text.strip():

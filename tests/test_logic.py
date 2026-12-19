@@ -2603,6 +2603,153 @@ def test_mldsa():
             wrong_kind_rejected = False
         check("ML-DSA：把私钥文本当公钥读入会被拒绝", wrong_kind_rejected)
 
+    with tempfile.TemporaryDirectory() as root:
+        password = "ML-DSA-口令-2026"
+        locked_private = os.path.join(root, "locked.mldsask")
+        locked_public = os.path.join(root, "locked.mldsapub")
+        plain_text = module.format_private_key(pair.algorithm, pair.secret_key)
+        check("ML-DSA：不设口令时私钥格式与旧版兼容（仍是纯 Base64 文本）",
+              plain_text == module.format_private_key(
+                  pair.algorithm, pair.secret_key, password="")
+              and not module.is_encrypted_key(plain_text)
+              and plain_text.startswith("-----BEGIN ML-DSA-65 PRIVATE KEY-----\n"))
+        locked_text = module.format_private_key(pair.algorithm, pair.secret_key,
+                                                password=password)
+        check("ML-DSA：带口令私钥沿用 Encrypted: 头与参数集头",
+              locked_text.splitlines()[0] == "-----BEGIN ML-DSA-65 PRIVATE KEY-----"
+              and locked_text.splitlines()[1] == "Encrypted:"
+              and locked_text.strip().splitlines()[-1]
+              == "-----END ML-DSA-65 PRIVATE KEY-----"
+              and module.is_encrypted_key(locked_text)
+              and base64.b64encode(pair.secret_key).decode("ascii")[:64] not in locked_text)
+        check("ML-DSA：口令摘要与固定 IV 沿用项目约定",
+              module.password_digest(password)
+              == hashlib.sha256(password.encode("utf-8")).digest()
+              and module.KEY_IV == b"1234567890abcdef"
+              and module.ENCRYPTED_MARK == "Encrypted:")
+        module.save_private_key(locked_private, pair.algorithm, pair.secret_key,
+                                password=password)
+        module.save_public_key(locked_public, pair.algorithm, pair.public_key)
+        loaded_locked = module.read_private_key(locked_private, password)
+        check("ML-DSA：带口令私钥输入正确口令后读回并签名验签通过",
+              loaded_locked.algorithm == "ML-DSA-65"
+              and loaded_locked.key == pair.secret_key
+              and module.verify(module.read_public_key(locked_public).key, message,
+                                module.sign(loaded_locked.key, message,
+                                            loaded_locked.algorithm).signature,
+                                loaded_locked.algorithm).ok is True)
+        check("ML-DSA：带口令私钥保存的是密文，文件里没有原始私钥 Base64",
+              module.is_encrypted_key(module.read_private_key_text(locked_private))
+              and base64.b64encode(pair.secret_key).decode("ascii")[:64]
+              not in module.read_private_key_text(locked_private))
+        check("ML-DSA：解密后还原成原来的无口令私钥",
+              module.decrypt_private_key(locked_text, password) == plain_text
+              and not module.is_encrypted_key(
+                  module.decrypt_private_key(locked_text, password)))
+        wrong_password_error = ""
+        try:
+            module.read_private_key(locked_private, "错误口令")
+        except ValueError as exc:
+            wrong_password_error = str(exc)
+        check("ML-DSA：带口令私钥输错口令时失败并提示口令错误",
+              "口令错误" in wrong_password_error, wrong_password_error)
+        missing_password_error = ""
+        try:
+            module.read_private_key(locked_private)
+        except ValueError as exc:
+            missing_password_error = str(exc)
+        check("ML-DSA：带口令私钥不输入口令时失败并提示要输入口令",
+              "带口令" in missing_password_error
+              and "请输入私钥口令" in missing_password_error, missing_password_error)
+        mismatch_error = ""
+        try:
+            module.check_password_pair("alice", "bob")
+        except ValueError as exc:
+            mismatch_error = str(exc)
+        check("ML-DSA：生成口令两次输入不一致会被拒绝",
+              "不一致" in mismatch_error, mismatch_error)
+        check("ML-DSA：生成口令两次输入一致时校验通过",
+              module.check_password_pair("alice", "alice") is None)
+        double_error = ""
+        try:
+            module.encrypt_private_key(locked_text, password)
+        except ValueError as exc:
+            double_error = str(exc)
+        check("ML-DSA：已带口令的私钥不能重复加密",
+              "已经加过口令" in double_error, double_error)
+        no_password_error = ""
+        try:
+            module.decrypt_private_key(plain_text, password)
+        except ValueError as exc:
+            no_password_error = str(exc)
+        check("ML-DSA：无口令私钥不需要解密",
+              "没有口令" in no_password_error, no_password_error)
+
+        lwe_text = ("-----BEGIN LWE PRIVATE KEY-----\nEncrypted:\n"
+                    + base64.b64encode(b"demo").decode("ascii")
+                    + "\n-----END LWE PRIVATE KEY-----\n")
+        expected_lwe = ("这是 LWE 私钥，不能用于 ML-DSA 签名。"
+                        "ML-DSA 需要自己的密钥对，请点「生成密钥对并保存」重新生成。")
+        lwe_error = ""
+        try:
+            module.decode_private_key(lwe_text)
+        except ValueError as exc:
+            lwe_error = str(exc)
+        check("ML-DSA：载入 LWE 私钥时提示这是 LWE 私钥并给出重新生成指引",
+              lwe_error == expected_lwe, lwe_error)
+        lwe_path = os.path.join(root, "lwe_secret.lwepk")
+        with open(lwe_path, "w", encoding="ascii", newline="\n") as stream:
+            stream.write(lwe_text)
+        lwe_file_error = ""
+        try:
+            module.read_private_key(lwe_path)
+        except ValueError as exc:
+            lwe_file_error = str(exc)
+        check("ML-DSA：从 .lwepk 文件载入也给出同样的友好提示",
+              lwe_file_error == expected_lwe, lwe_file_error)
+        binary_lwe_path = os.path.join(root, "binary_lwe.lwepk")
+        with open(binary_lwe_path, "wb") as stream:
+            stream.write(b"PK\x03\x04\x00\xff\xfe")
+        binary_lwe_error = ""
+        try:
+            module.read_private_key(binary_lwe_path)
+        except ValueError as exc:
+            binary_lwe_error = str(exc)
+        check("ML-DSA：无口令的二进制 .lwepk 也识别为 LWE 私钥",
+              binary_lwe_error == expected_lwe, binary_lwe_error)
+
+        rsa_pair = rsa.generate_key_pair(1024)
+        rsa_path = os.path.join(root, "rsa_private.pem")
+        with open(rsa_path, "wb") as stream:
+            stream.write(rsa_pair.private_pem)
+        rsa_error = ""
+        try:
+            module.read_private_key(rsa_path)
+        except ValueError as exc:
+            rsa_error = str(exc)
+        check("ML-DSA：载入 RSA PEM 私钥时提示不能用于 ML-DSA 签名并指引重新生成",
+              rsa_error.startswith("这是 RSA/ECC 的 PEM 私钥，不能用于 ML-DSA 签名。")
+              and "生成密钥对并保存" in rsa_error, rsa_error)
+        ecc_pair = ecc.generate_key_pair()
+        ecc_error = ""
+        try:
+            module.decode_private_key(ecc_pair.private_pem)
+        except ValueError as exc:
+            ecc_error = str(exc)
+        check("ML-DSA：载入 ECC PEM 私钥时也给出不能用于 ML-DSA 签名的提示",
+              "RSA/ECC 的 PEM 私钥" in ecc_error
+              and "不能用于 ML-DSA 签名" in ecc_error
+              and "生成密钥对并保存" in ecc_error, ecc_error)
+        wrong_kind_error = ""
+        try:
+            module.decode_private_key(module.format_public_key(
+                pair.algorithm, pair.public_key))
+        except ValueError as exc:
+            wrong_kind_error = str(exc)
+        check("ML-DSA：把 ML-DSA 公钥当私钥时会提示应选 .mldsask",
+              "公钥，不是私钥" in wrong_kind_error and ".mldsask" in wrong_kind_error,
+              wrong_kind_error)
+
     import builtins
     import importlib
 

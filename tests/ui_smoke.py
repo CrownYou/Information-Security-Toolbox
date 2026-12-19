@@ -47,6 +47,7 @@ from app.pages.lwe_file import LweFilePage
 from app.pages.lwe_key import LweKeyPage
 from app.pages.lwe_pwd import LwePwdPage
 from app.pages.lwe_text import LweTextPage
+from app.pages.mldsa_pwd import MlDsaPwdPage
 from app.pages.mlkem import MlKemPage, PQC_AVAILABLE
 from app.pages.rsa_file import RsaFilePage
 from app.pages.rsa_key import RsaKeyPage
@@ -207,7 +208,7 @@ def main():
     rows = window.sidebar._rows
     all_features = list(iter_features(window.catalog))
     check("共 8 个分类", len(window.catalog) == 8, len(window.catalog))
-    check("两级目录已是 55 个页面", len(all_features) == 55, len(all_features))
+    check("两级目录已是 56 个页面", len(all_features) == 56, len(all_features))
     category_titles = [category.title for category in window.catalog]
     check("格密码不再是独立分类", "格密码" not in category_titles, category_titles)
     asymmetric = window.catalog[0]
@@ -218,12 +219,12 @@ def main():
     lattice_group = next((group for group in asymmetric.groups
                           if group.title == "格密码（后量子）"), None)
     lattice_features = list(lattice_group.features) if lattice_group else []
-    check("格密码（后量子）分组含 7 页且顺序正确",
+    check("格密码（后量子）分组含 8 页且顺序正确",
           [feature.key for feature in lattice_features]
           == ["lwe_key", "lwe_pwd", "lwe_text", "lwe_file", "mlkem", "mldsa_sign",
-              "lattice_demo"],
+              "mldsa_pwd", "lattice_demo"],
           [feature.key for feature in lattice_features])
-    check("格密码七条页面都已接上", all(feature.ready for feature in lattice_features))
+    check("格密码八条页面都已接上", all(feature.ready for feature in lattice_features))
     check("门限签名介绍不再单独占导航页",
           not any(feature.key in ("intro", "tss_intro") for feature in all_features),
           [feature.key for feature in all_features if "intro" in feature.key])
@@ -235,13 +236,13 @@ def main():
            for group, _caption, _items in row.groups if len(group.features) < 2])
     check("分组小标题都已显示", all(caption.isVisible()
                                    for row in rows for _group, caption, _items in row.groups))
-    check("首页迁移进度显示 55 / 55 个页面",
-          any("已迁移 55 / 55 个页面" in label.text()
+    check("首页迁移进度显示 56 / 56 个页面",
+          any("已迁移 56 / 56 个页面" in label.text()
               for label in window._page.findChildren(QLabel)),
           [label.text() for label in window._page.findChildren(QLabel)
            if "已迁移" in label.text()])
-    check("状态栏显示已迁移 55 / 55 个页面",
-          window.count_label.text() == "已迁移 55 / 55 个页面",
+    check("状态栏显示已迁移 56 / 56 个页面",
+          window.count_label.text() == "已迁移 56 / 56 个页面",
           window.count_label.text())
 
     first = rows[0]
@@ -279,7 +280,7 @@ def main():
     process(app, 3)
     lattice_hits = [button.text() for _feature, button in window.sidebar._buttons
                     if button.isVisible()]
-    check("搜索「格密码」命中 7 条", len(lattice_hits) == 7, lattice_hits)
+    check("搜索「格密码」命中 8 条", len(lattice_hits) == 8, lattice_hits)
     check("搜索「格密码」时只展开格密码（后量子）分组",
           lattice_caption.isVisible() and not rsa_caption.isVisible(),
           (lattice_caption.isVisible(), rsa_caption.isVisible()))
@@ -1604,6 +1605,39 @@ def main():
               and mldsa_page.verify_button.text() == "验签"
               and mldsa_page.save_button.text() == "保存签名到文件"
               and "复制" in mldsa_buttons, mldsa_buttons)
+        check("ML-DSA 页有生成口令、确认口令与签名口令三个密码输入框",
+              all(isinstance(field, QLineEdit) for field in (
+                  mldsa_page.generate_password,
+                  mldsa_page.generate_password_confirm,
+                  mldsa_page.sign_password))
+              and all(field.echoMode() == QLineEdit.EchoMode.Password for field in (
+                  mldsa_page.generate_password,
+                  mldsa_page.generate_password_confirm,
+                  mldsa_page.sign_password))
+              and "留空" in mldsa_page.sign_password.placeholderText(),
+              (mldsa_page.sign_password.echoMode(),
+               mldsa_page.sign_password.placeholderText()))
+        check("ML-DSA 页公私钥文件过滤器默认只显示 ML-DSA 扩展名",
+              "*.mldsask" in mldsa_page.private_field.file_filter
+              and "所有文件" not in mldsa_page.private_field.file_filter
+              and "*.mldsapub" in mldsa_page.public_field.file_filter
+              and "所有文件" not in mldsa_page.public_field.file_filter,
+              (mldsa_page.private_field.file_filter,
+               mldsa_page.public_field.file_filter))
+        check("ML-DSA 页给参数集加了 FIPS 204 / 安全等级 / 默认 65 的中文说明",
+              all(token in mldsa_page.parameter_help.text() for token in (
+                  "NIST FIPS 204", "安全等级", "2 / 3 / 5", "越大", "越慢",
+                  "默认 ML-DSA-65"))
+              and "FIPS 204" in mldsa_page.algorithm.toolTip(),
+              (mldsa_page.parameter_help.text(), mldsa_page.algorithm.toolTip()))
+        check("ML-DSA 页在说明下方列出三组参数的公钥 / 私钥 / 签名字节数",
+              all(token in mldsa_page.parameter_sizes_label.text() for token in (
+                  "ML-DSA-44：公钥 1312 B｜私钥 2560 B｜签名 2420 B",
+                  "ML-DSA-65：公钥 1952 B｜私钥 4032 B｜签名 3309 B",
+                  "ML-DSA-87：公钥 2592 B｜私钥 4896 B｜签名 4627 B"))
+              and mldsa_page.parameter_help.geometry().bottom()
+              <= mldsa_page.parameter_sizes_label.geometry().top(),
+              mldsa_page.parameter_sizes_label.text())
         check("ML-DSA 页初始显示 ML-DSA-65 公钥、私钥、签名长度",
               all(token in mldsa_page.sizes_label.text()
                   for token in ("ML-DSA-65", "公钥 1952 B", "私钥 4032 B", "签名 3309 B")),
@@ -1785,6 +1819,202 @@ def main():
                   and not mldsa_page.signature_text.toPlainText()
                   and not mldsa_page.signature_field.path()
                   and not mldsa_page.verify_target_field.path())
+
+            mldsa_module = lattice_sign_page.mldsa
+            secure_public = "secure.mldsapub"
+            secure_private = "secure.mldsask"
+            mldsa_page.generate_password.setText("ML-DSA-口令")
+            mldsa_page.generate_password_confirm.setText("ML-DSA-口令-不一致")
+            _MldsaSaveDialog.target = secure_public
+            mldsa_page._generate_keypair()
+            process(app, 2)
+            check("ML-DSA 页生成口令两次不一致时报错且不生成密钥",
+                  not mldsa_page._busy
+                  and "不一致" in mldsa_page.sign_message.text()
+                  and not os.path.exists(secure_public)
+                  and not os.path.exists(secure_private),
+                  (mldsa_page.sign_message.text(), os.path.exists(secure_public)))
+            mldsa_page.generate_password_confirm.setText("ML-DSA-口令")
+            mldsa_page._generate_keypair()
+            secure_generated = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            check("ML-DSA 页现场生成带口令的密钥对并提示私钥已加密",
+                  secure_generated and os.path.isfile(secure_public)
+                  and os.path.isfile(secure_private)
+                  and "口令" in mldsa_page.sign_message.text()
+                  and "加密" in mldsa_page.sign_message.text(),
+                  mldsa_page.sign_message.text())
+            with open(secure_private, "r", encoding="ascii") as stream:
+                secure_private_text = stream.read()
+            check("ML-DSA 页带口令私钥保存为带参数集头的 Encrypted: 容器",
+                  secure_private_text.splitlines()[0]
+                  == "-----BEGIN ML-DSA-65 PRIVATE KEY-----"
+                  and secure_private_text.splitlines()[1] == "Encrypted:"
+                  and secure_private_text.rstrip().endswith(
+                      "-----END ML-DSA-65 PRIVATE KEY-----")
+                  and mldsa_module.is_encrypted_key(secure_private_text))
+            secure_public_key = mldsa_module.read_public_key(secure_public)
+            secure_missing_pw = ""
+            try:
+                mldsa_module.read_private_key(secure_private)
+            except ValueError as exc:
+                secure_missing_pw = str(exc)
+            check("ML-DSA 页带口令私钥不输入口令时不能读出",
+                  "带口令" in secure_missing_pw
+                  and "请输入私钥口令" in secure_missing_pw, secure_missing_pw)
+            mldsa_page.sign_word_radio.setChecked(True)
+            mldsa_page.sign_text.setPlainText(ml_dsa_message)
+            mldsa_page.sign_password.setText("")
+            mldsa_page._sign()
+            process(app, 2)
+            check("ML-DSA 页签名带口令私钥不填口令时页内提示且不出签名",
+                  "签名失败" in mldsa_page.sign_message.text()
+                  and "口令" in mldsa_page.sign_message.text()
+                  and not mldsa_page.signature_out.toPlainText()
+                  and not mldsa_page._busy,
+                  (mldsa_page.sign_message.text(),
+                   len(mldsa_page.signature_out.toPlainText())))
+            mldsa_page.sign_password.setText("错误口令")
+            mldsa_page._sign()
+            process(app, 2)
+            check("ML-DSA 页签名带口令私钥输错口令时报口令错误且不出签名",
+                  "签名失败" in mldsa_page.sign_message.text()
+                  and "口令错误" in mldsa_page.sign_message.text()
+                  and not mldsa_page.signature_out.toPlainText()
+                  and not mldsa_page._busy,
+                  mldsa_page.sign_message.text())
+            mldsa_page.sign_password.setText("ML-DSA-口令")
+            mldsa_page._sign()
+            secure_signed = wait_until(app, lambda: not mldsa_page._busy, 5.0)
+            process(app, 3)
+            secure_signature = mldsa_page.signature_out.toPlainText()
+            check("ML-DSA 页输入正确私钥口令后签名成功并能验签",
+                  secure_signed and "签名成功" in mldsa_page.sign_message.text()
+                  and len(base64.b64decode(secure_signature, validate=True)) == 3309
+                  and mldsa_module.verify_text(
+                      ml_dsa_message,
+                      base64.b64decode(secure_signature, validate=True),
+                      secure_public_key.key, secure_public_key.algorithm).ok is True,
+                  (mldsa_page.sign_message.text(), len(secure_signature)))
+            path, painted = grab(app, mldsa_page, "57b-lattice-mldsa-password")
+            check("ML-DSA 带口令签名结果截图非空白", painted, path)
+
+            mldsa_pwd_source = "pwd_demo.mldsask"
+            shutil.copyfile(ml_dsa_private, mldsa_pwd_source)
+            mldsa_pwd_page = MlDsaPwdPage()
+            mldsa_pwd_page.move(-4200, 0)
+            mldsa_pwd_page.resize(1100, 900)
+            mldsa_pwd_page.show()
+            process(app, 3)
+            try:
+                check("ML-DSA 口令页能渲染并打开", mldsa_pwd_page.isVisible())
+                pwd_buttons = [button.text()
+                               for button in mldsa_pwd_page.findChildren(QPushButton)]
+                check("ML-DSA 口令页有添加、去除、修改三个按钮",
+                      all(text in pwd_buttons
+                          for text in ("添加口令", "去除口令", "修改口令")),
+                      pwd_buttons)
+                check("ML-DSA 口令页提示操作前备份",
+                      any("备份" in label.text()
+                          for label in mldsa_pwd_page.findChildren(QLabel)))
+                check("ML-DSA 口令页的当前、新、确认口令都是密码框",
+                      all(field.echoMode() == QLineEdit.EchoMode.Password for field in (
+                          mldsa_pwd_page.old_password, mldsa_pwd_page.new_password,
+                          mldsa_pwd_page.confirm_new_password)))
+                mldsa_pwd_page.path_field.set_path(mldsa_pwd_source)
+                mldsa_pwd_page._preview()
+                process(app, 2)
+                check("ML-DSA 口令页预览无口令私钥显示参数集与无口令状态",
+                      "参数集：ML-DSA-65" in mldsa_pwd_page.view.toPlainText()
+                      and "没有口令" in mldsa_pwd_page.view.toPlainText()
+                      and "没有口令" in mldsa_pwd_page.status.text(),
+                      (mldsa_pwd_page.status.text(),
+                       mldsa_pwd_page.view.toPlainText()[:120]))
+                mldsa_pwd_page.new_password.setText("MLDSA-口令-1")
+                mldsa_pwd_page.confirm_new_password.setText("MLDSA-口令-1-错")
+                mldsa_pwd_page._add()
+                check("ML-DSA 口令页两次新口令不一致时报错且不改文件",
+                      "不一致" in mldsa_pwd_page.message.text()
+                      and not mldsa_module.is_encrypted_key(
+                          mldsa_module.read_private_key_text(mldsa_pwd_source)),
+                      mldsa_pwd_page.message.text())
+                mldsa_pwd_page.confirm_new_password.setText("MLDSA-口令-1")
+                mldsa_pwd_page._add()
+                process(app, 2)
+                check("ML-DSA 口令页添加口令后文件使用 Encrypted: 容器",
+                      "已添加口令" in mldsa_pwd_page.message.text()
+                      and mldsa_module.is_encrypted_key(
+                          mldsa_module.read_private_key_text(mldsa_pwd_source)))
+                check("ML-DSA 口令页添加口令后状态提示文件已更新",
+                      "文件已更新" in mldsa_pwd_page.status.text()
+                      and "口令：已带口令" in mldsa_pwd_page.view.toPlainText()
+                      and "参数集：ML-DSA-65" in mldsa_pwd_page.view.toPlainText(),
+                      (mldsa_pwd_page.status.text(),
+                       mldsa_pwd_page.view.toPlainText()[:120]))
+                mldsa_pwd_page.old_password.setText("错误口令")
+                mldsa_pwd_page._remove()
+                check("ML-DSA 口令页当前口令错误时拒绝去除",
+                      "口令错误" in mldsa_pwd_page.message.text()
+                      and mldsa_module.is_encrypted_key(
+                          mldsa_module.read_private_key_text(mldsa_pwd_source)),
+                      mldsa_pwd_page.message.text())
+                mldsa_pwd_page.old_password.setText("MLDSA-口令-1")
+                mldsa_pwd_page._remove()
+                process(app, 2)
+                check("ML-DSA 口令页去除口令后文件不再带口令且能无口令读回",
+                      "已去除口令" in mldsa_pwd_page.message.text()
+                      and not mldsa_module.is_encrypted_key(
+                          mldsa_module.read_private_key_text(mldsa_pwd_source))
+                      and mldsa_module.read_private_key(mldsa_pwd_source).algorithm
+                      == "ML-DSA-65",
+                      mldsa_pwd_page.message.text())
+                mldsa_pwd_page.new_password.setText("口令-1")
+                mldsa_pwd_page.confirm_new_password.setText("口令-1")
+                mldsa_pwd_page._add()
+                mldsa_pwd_page.old_password.setText("口令-1")
+                mldsa_pwd_page.new_password.setText("口令-2")
+                mldsa_pwd_page.confirm_new_password.setText("口令-2")
+                mldsa_pwd_page._change()
+                process(app, 2)
+                old_failed = False
+                try:
+                    mldsa_module.read_private_key(mldsa_pwd_source, "口令-1")
+                except ValueError:
+                    old_failed = True
+                check("ML-DSA 口令页修改口令后旧口令失效、新口令可读",
+                      old_failed
+                      and mldsa_module.read_private_key(
+                          mldsa_pwd_source, "口令-2").algorithm == "ML-DSA-65"
+                      and "口令已修改" in mldsa_pwd_page.message.text(),
+                      mldsa_pwd_page.message.text())
+                mldsa_pwd_page.old_password.setText("口令-2")
+                mldsa_pwd_page._preview()
+                process(app, 2)
+                check("ML-DSA 口令页用当前口令预览带口令私钥",
+                      "已带口令" in mldsa_pwd_page.status.text()
+                      and "口令：已带口令" in mldsa_pwd_page.view.toPlainText()
+                      and "当前口令未能解开" not in mldsa_pwd_page.status.text(),
+                      mldsa_pwd_page.status.text())
+                path, painted = grab(app, mldsa_pwd_page, "58-lattice-mldsa-pwd")
+                check("ML-DSA 口令页截图非空白", painted, path)
+                mldsa_pwd_page.new_password.setText("口令-3")
+                mldsa_pwd_page.confirm_new_password.setText("口令-4")
+                mldsa_pwd_page._change()
+                check("ML-DSA 口令页修改时两次新口令不一致则不执行",
+                      "不一致" in mldsa_pwd_page.message.text()
+                      and mldsa_module.read_private_key(
+                          mldsa_pwd_source, "口令-2").algorithm == "ML-DSA-65",
+                      mldsa_pwd_page.message.text())
+                mldsa_pwd_page._reset()
+                process(app, 2)
+                check("ML-DSA 口令页重置清空路径、口令与预览",
+                      not mldsa_pwd_page.path_field.path()
+                      and not mldsa_pwd_page.old_password.text()
+                      and not mldsa_pwd_page.new_password.text()
+                      and not mldsa_pwd_page.confirm_new_password.text()
+                      and not mldsa_pwd_page.view.toPlainText())
+            finally:
+                mldsa_pwd_page.close()
         else:
             check("ML-DSA 缺 pqcrypto 时生成、签名、验签按钮禁用",
                   not mldsa_page.generate_button.isEnabled()
