@@ -23,8 +23,8 @@ import tempfile
 
 from app.core import (
     aes, anticensor, ckks, dh, ecc, encoding, fancy, hashing, helptexts, imaging,
-    lattice, mldsa, password, reedsolomon, rsa, shamir, stego, threshold, video,
-    zero_width,
+    lattice, mldsa, password, reedsolomon, rsa, shamir, stego, sudoku_zk, threshold,
+    video, zero_width,
 )
 
 FAILS = []
@@ -2787,6 +2787,373 @@ def test_mldsa():
     check("ML-DSA：恢复 pqcrypto 后后端重新可用", module.available())
 
 
+def test_sudoku_zk():
+    import random
+    zk = sudoku_zk
+
+    check("数独 ZK：内置至少 4 道题，编号连续、难度从易到难、线索数各不相同",
+          len(zk.PUZZLES) >= 4
+          and [p.number for p in zk.PUZZLES] == list(range(1, len(zk.PUZZLES) + 1))
+          and [p.level for p in zk.PUZZLES] == ["入门", "简单", "中等", "困难"]
+          and all(a.clue_count > b.clue_count
+                  for a, b in zip(zk.PUZZLES, zk.PUZZLES[1:]))
+          and len({p.clues for p in zk.PUZZLES}) == len(zk.PUZZLES),
+          [(p.number, p.level, p.clue_count) for p in zk.PUZZLES])
+    for puzzle in zk.PUZZLES:
+        clues_ok = (len(puzzle.clues) == 9 and all(len(row) == 9 for row in puzzle.clues)
+                    and puzzle.clue_count == sum(1 for row in puzzle.clues for v in row if v)
+                    and all(not clue or clue == puzzle.solution[r][c]
+                            for r, row in enumerate(puzzle.clues)
+                            for c, clue in enumerate(row))
+                    and len({v for row in puzzle.clues for v in row if v}) == 9)
+        check("数独 ZK：第 %d 题「%s」%d 个线索、与解一致、线索覆盖 1–9、完整解合法"
+              % (puzzle.number, puzzle.level, puzzle.clue_count),
+              clues_ok and puzzle.clue_count > 0 and zk.is_valid_solution(puzzle.solution)
+              and zk.validate_solution(puzzle.solution)[0],
+              (puzzle.level, puzzle.clue_count))
+        check("数独 ZK：第 %d 题「%s」只有一个解（回溯求解器）" % (puzzle.number, puzzle.level),
+              zk.count_solutions(puzzle.clues, 2) == 1,
+              zk.count_solutions(puzzle.clues, 2))
+    check("数独 ZK：默认别名指向第一题",
+          zk.PUZZLE == zk.PUZZLES[0].clues and zk.SOLUTION == zk.PUZZLES[0].solution
+          and zk.CLUE_COUNT == zk.PUZZLES[0].clue_count)
+
+    broken = zk.swap_cells(zk.SOLUTION, (0, 0), (0, 1))
+    ok, why = zk.validate_solution(broken)
+    check("数独 ZK：对调同一行的两格仍是合法行，但列重复被判错",
+          not ok and "第 1 列" in why and "出现了 2 次" in why and "缺少数字" in why, why)
+    row_broken = zk.swap_cells(zk.SOLUTION, (0, 0), (1, 0))
+    ok, why = zk.validate_solution(row_broken)
+    check("数独 ZK：同列两格交换被校验抓到并指出第 1 行", not ok and "第 1 行" in why, why)
+    latin = tuple(tuple((r + c) % 9 + 1 for c in range(9)) for r in range(9))
+    ok, why = zk.validate_solution(latin)
+    check("数独 ZK：行、列都合法的拉丁方仍因 3×3 宫被拒绝",
+          not ok and "第 1 宫" in why, why)
+    check("数独 ZK：带空格或越界、形状不对的盘面返回 False 不抛异常",
+          not zk.is_valid_solution([list(row) for row in zk.PUZZLE])
+          and not zk.is_valid_solution([[0] * 9] * 9)
+          and not zk.is_valid_solution([[1, 2]]))
+    alt = zk.swap_digits(zk.SOLUTION, 1, 2)
+    check("数独 ZK：全盘互换 1 和 2 仍是合法数独，但不再是本题的解",
+          zk.is_valid_solution(alt) and alt != zk.SOLUTION
+          and any(clue and alt[r][c] != clue
+                  for r, row in enumerate(zk.PUZZLE) for c, clue in enumerate(row) if clue))
+
+    salt = bytes(range(16))
+    expected = hashlib.sha256(b"sudoku-zk-v2" + salt + b"\x05").hexdigest()
+    digest = zk.commit(5, salt)
+    check("数独 ZK：承诺 = SHA-256(域分隔 || 盐 || 单字节值) 的小写十六进制",
+          digest == expected and len(digest) == 64 and digest == digest.lower(), digest)
+    check("数独 ZK：同一值和盐可重算；换值或换盐都会变（同值不同盐哈希不同）",
+          digest == zk.commit(5, salt) and digest != zk.commit(6, salt)
+          and digest != zk.commit(5, bytes(range(1, 17))))
+    check("数独 ZK：承诺用了 v2 域分隔，不是裸的 SHA-256(盐 || 值)",
+          digest != hashlib.sha256(salt + b"\x05").hexdigest()
+          and digest != hashlib.sha256(b"\x05" + salt).hexdigest()
+          and zk.DOMAIN == b"sudoku-zk-v2")
+    for label, action in (("16 字节以下的盐", lambda: zk.commit(5, b"short")),
+                          ("值 0", lambda: zk.commit(0, salt)),
+                          ("值 10", lambda: zk.commit(10, salt))):
+        try:
+            action()
+        except ValueError:
+            rejected = True
+        else:
+            rejected = False
+        check("数独 ZK：承诺拒绝%s" % label, rejected)
+
+    sigma = (2, 3, 4, 5, 6, 7, 8, 9, 1)
+    salts = tuple(bytes([index]) + b"S" * 15 for index in range(81))
+    r = zk.new_round(zk.SOLUTION, zk.PUZZLE, sigma, salts)
+    check("数独 ZK：new_round 产生 81 个 64 位十六进制承诺",
+          len(r.commitments) == 81 and all(len(c) == 64 for c in r.commitments)
+          and len(set(r.commitments)) == 81)
+    expected_values = tuple(sigma[v - 1] for row in zk.SOLUTION for v in row)
+    check("数独 ZK：承诺值是 σ(solution)（按 σ[d-1] 取像）",
+          r.values == expected_values and len(r.values) == 81)
+    check("数独 ZK：逐格承诺等于 commit(σ(solution), salt)",
+          all(r.commitments[i] == zk.commit(expected_values[i], salts[i])
+              for i in range(81)))
+    fresh1, fresh2 = zk.random_round(), zk.random_round()
+    check("数独 ZK：每轮随机 σ 都是 1–9 的排列",
+          sorted(fresh1.sigma) == list(range(1, 10))
+          and sorted(fresh2.sigma) == list(range(1, 10)))
+    check("数独 ZK：每轮 81 个盐各不相同且至少 16 字节",
+          len(set(fresh1.salts)) == 81 and all(len(s) >= 16 for s in fresh1.salts))
+    check("数独 ZK：两次新轮的 σ、盐与承诺都不同（同值不同轮不同哈希）",
+          fresh1.sigma != fresh2.sigma and fresh1.salts != fresh2.salts
+          and fresh1.commitments != fresh2.commitments
+          and all(a != b for a, b in zip(fresh1.commitments, fresh2.commitments)))
+    check("数独 ZK：new_round 不替作弊者校验错解，错解也能先承诺",
+          len(zk.new_round(broken, zk.PUZZLE, sigma, salts).commitments) == 81)
+    for label, bad_sigma, bad_salts in (
+            ("重复数字的 σ", (1, 1, 2, 3, 4, 5, 6, 7, 8), salts),
+            ("只有 80 个盐", sigma, salts[:80]),
+            ("某个盐不足 16 字节", sigma, (b"x" * 15,) + salts[1:])):
+        try:
+            zk.new_round(zk.SOLUTION, zk.PUZZLE, bad_sigma, bad_salts)
+        except ValueError:
+            rejected = True
+        else:
+            rejected = False
+        check("数独 ZK：new_round 拒绝%s" % label, rejected)
+
+    check("数独 ZK：27 个单元 + 线索核对 = 28 种挑战，名称互不重复",
+          len(zk.UNITS) == 27 and zk.CHALLENGE_COUNT == 28
+          and len(zk.CHALLENGES) == 28 and len(set(zk.CHALLENGES)) == 28
+          and zk.CHALLENGES[0] == zk.CLUE_CHALLENGE
+          and [u.key for u in zk.UNITS[:9]] == ["row-%d" % i for i in range(9)]
+          and [u.key for u in zk.UNITS[9:18]] == ["col-%d" % i for i in range(9)]
+          and [u.key for u in zk.UNITS[18:]] == ["box-%d" % i for i in range(9)])
+    check("数独 ZK：每个单元 9 格；每格恰好属于所在的行、列、宫 3 个单元",
+          all(len(u.cells) == 9 and len(set(u.cells)) == 9 for u in zk.UNITS)
+          and all(sum(index in u.cells for u in zk.UNITS) == 3 for index in range(81))
+          and tuple(zk.UNITS[0].cells) == tuple(range(9))
+          and tuple(zk.UNITS[9].cells) == tuple(range(0, 81, 9))
+          and tuple(zk.UNITS[18].cells) == (0, 1, 2, 9, 10, 11, 18, 19, 20))
+    clues_cells = zk.revealed_cells(zk.CLUE_CHALLENGE, zk.PUZZLE)
+    check("数独 ZK：revealed_cells 对线索核对此题给出全部线索格，对单元给 9 格",
+          len(clues_cells) == zk.CLUE_COUNT == 36
+          and all(zk.PUZZLE[i // 9][i % 9] for i in clues_cells)
+          and zk.revealed_cells("row-0", zk.PUZZLE) == tuple(range(9)))
+    check("数独 ZK：挑战名和说明覆盖线索核对、行、列、宫",
+          zk.challenge_title(zk.CLUE_CHALLENGE) == "线索核对"
+          and zk.challenge_title("box-0") == "第 1 宫"
+          and "σ" in zk.challenge_label(zk.CLUE_CHALLENGE)
+          and "第 1 列" in zk.challenge_label("col-0"))
+    try:
+        zk.revealed_cells("row-9", zk.PUZZLE)
+    except ValueError:
+        rejected = True
+    else:
+        rejected = False
+    check("数独 ZK：未知挑战名被拒绝", rejected)
+    rng = random.Random(2026)
+    seen = {zk.random_challenge(rng) for _ in range(1000)}
+    check("数独 ZK：随机挑战等概率抽签并覆盖全部 28 种",
+          seen == set(zk.CHALLENGES), len(seen))
+
+    honest_failures = []
+    unit_openings_ok = True
+    clue_openings_ok = True
+    wipe_ok = True
+    for puzzle in zk.PUZZLES:
+        for challenge in zk.CHALLENGES:
+            rr = zk.random_round(puzzle.solution, puzzle.clues)
+            sigma_before = rr.sigma
+            values_before = rr.values
+            salts_before = rr.salts
+            ok, why = zk.answer(rr, challenge)
+            if not ok:
+                honest_failures.append((puzzle.number, challenge, why))
+            opened = {i for i in range(81) if rr.answer.values[i] is not None}
+            wanted = set(zk.revealed_cells(challenge, puzzle.clues))
+            if challenge == zk.CLUE_CHALLENGE:
+                clue_openings_ok = clue_openings_ok and (
+                    ok and rr.answer.sigma == sigma_before
+                    and opened == wanted
+                    and all(rr.answer.values[i] == sigma_before[puzzle.flat_clues[i] - 1]
+                            for i in wanted)
+                    and all(rr.answer.salts[i] == salts_before[i] for i in wanted))
+            else:
+                unit_openings_ok = unit_openings_ok and (
+                    ok and rr.answer.sigma is None and opened == wanted
+                    and len(opened) == 9
+                    and all(rr.answer.values[i] == values_before[i] for i in opened)
+                    and sorted(rr.answer.values[i] for i in opened) == list(zk.DIGITS))
+            wipe_ok = wipe_ok and rr.sigma is None and rr.values is None \
+                and rr.salts is None and rr.answered and rr.answer is not None
+    check("数独 ZK：4 道题的诚实证明者各能通过全部 28 种挑战",
+          not honest_failures, honest_failures[:2])
+    check("数独 ZK：行/列/宫挑战只打开该单元 9 格、9 值互不相同且不公布 σ",
+          unit_openings_ok)
+    check("数独 ZK：线索核对公布 σ、只打开线索格且值等于 σ(线索)", clue_openings_ok)
+    check("数独 ZK：回答挑战后本轮 σ、盐和 81 个置换值立即从 Round 上移除", wipe_ok)
+
+    honest = zk.random_round()
+    ok_first, why_first = zk.answer(honest, "row-0")
+    ok_again, why_again = zk.answer(honest, zk.CLUE_CHALLENGE)
+    check("数独 ZK：同一轮只能回答一个挑战，第二次被拒绝",
+          ok_first and ok_again is False and "只能回答一个挑战" in why_again
+          and honest.challenge == "row-0" and honest.answer.challenge == "row-0",
+          why_again)
+    cancelled = zk.random_round()
+    zk.cancel_round(cancelled)
+    ok_cancelled, why_cancelled = zk.answer(cancelled, "row-0")
+    check("数独 ZK：cancel_round 作废一轮并清掉 σ、盐、值和旧回答",
+          cancelled.answered and cancelled.sigma is None and cancelled.values is None
+          and cancelled.salts is None and cancelled.answer is None
+          and ok_cancelled is False and "作废" in why_cancelled, why_cancelled)
+
+    base = zk.random_round()
+    ok_base, why_base = zk.answer(base, "row-0")
+    opening = base.answer
+    first_cell = zk.UNITS[0].cells[0]
+    bad_values = list(opening.values)
+    bad_values[first_cell] = bad_values[first_cell] % 9 + 1
+    bad_value = zk.Opening(challenge=opening.challenge, sigma=opening.sigma,
+                           values=tuple(bad_values), salts=opening.salts)
+    ok_bad, why_bad = zk.verify(base.commitments, base.clues, bad_value)
+    check("数独 ZK：改掉一个打开的值，验证指出承诺不匹配",
+          ok_base and ok_bad is False and "第 1 行第 1 列" in why_bad
+          and "承诺不匹配" in why_bad, why_bad)
+    bad_salts = list(opening.salts)
+    bad_salts[first_cell] = bytes([bad_salts[first_cell][0] ^ 1]) + bad_salts[first_cell][1:]
+    bad_salt = zk.Opening(challenge=opening.challenge, sigma=opening.sigma,
+                          values=opening.values, salts=tuple(bad_salts))
+    ok_salt, why_salt = zk.verify(base.commitments, base.clues, bad_salt)
+    check("数独 ZK：改掉一个打开的盐，验证指出承诺不匹配",
+          ok_base and ok_salt is False and "承诺不匹配" in why_salt, why_salt)
+    missing_values = list(opening.values)
+    missing_values[first_cell] = None
+    missing = zk.Opening(challenge=opening.challenge, sigma=opening.sigma,
+                         values=tuple(missing_values), salts=opening.salts)
+    ok_missing, why_missing = zk.verify(base.commitments, base.clues, missing)
+    check("数独 ZK：单元挑战缺一格没有打开会被拒绝",
+          ok_missing is False and "没有打开" in why_missing, why_missing)
+
+    constant_board = tuple(tuple(1 for _ in range(9)) for _ in range(9))
+    duplicate_round = zk.new_round(constant_board, zk.PUZZLE, sigma, salts)
+    ok_dup, why_dup = zk.answer(duplicate_round, "row-0")
+    check("数独 ZK：行内 9 个值全相同会被决定性拒绝并指出重复数字",
+          ok_dup is False and "第 1 行不合法" in why_dup
+          and "不是 1–9 各一次" in why_dup and "重复的数字有" in why_dup, why_dup)
+
+    alt_round = zk.random_round(alt, zk.PUZZLE)
+    ok_alt_clue, why_alt_clue = zk.answer(alt_round, zk.CLUE_CHALLENGE)
+    check("数独 ZK：满足所有单元但不符合线索的盘面会被线索核对抓到",
+          ok_alt_clue is False and "与线索不一致" in why_alt_clue, why_alt_clue)
+    clue_round = zk.random_round()
+    ok_clue, _why_clue = zk.answer(clue_round, zk.CLUE_CHALLENGE)
+    without_sigma = zk.Opening(challenge=zk.CLUE_CHALLENGE, sigma=None,
+                               values=clue_round.answer.values,
+                               salts=clue_round.answer.salts)
+    ok_no_sigma, why_no_sigma = zk.verify(clue_round.commitments, clue_round.clues,
+                                          without_sigma)
+    check("数独 ZK：线索核对缺少 σ 会被拒绝",
+          ok_clue and ok_no_sigma is False and "必须公布 σ" in why_no_sigma, why_no_sigma)
+
+    def results_for(board):
+        outcome = {}
+        for challenge in zk.CHALLENGES:
+            rr = zk.new_round(board, zk.PUZZLE, sigma, salts)
+            ok, why = zk.answer(rr, challenge)
+            outcome[challenge] = (ok, why)
+        return outcome
+
+    alt_results = results_for(alt)
+    alt_failing = [ch for ch in zk.CHALLENGES if not alt_results[ch][0]]
+    check("数独 ZK：作弊证明者（答案 1↔2 对调）恰好过 27 个单元挑战，只在线索核对失败",
+          alt_failing == [zk.CLUE_CHALLENGE] and len(zk.CHALLENGES) - len(alt_failing) == 27
+          and "与线索不一致" in alt_results[zk.CLUE_CHALLENGE][1], alt_failing)
+    broken_results = results_for(broken)
+    broken_failing = [ch for ch in zk.CHALLENGES if not broken_results[ch][0]]
+    check("数独 ZK：对调同一行两格后，列挑战决定性地指出第 1 列不合法",
+          "col-0" in broken_failing and "col-1" in broken_failing
+          and "第 1 列不合法" in broken_results["col-0"][1]
+          and len(broken_failing) >= 1, broken_failing)
+    latin_results = results_for(latin)
+    latin_failing = [ch for ch in zk.CHALLENGES if not latin_results[ch][0]]
+    check("数独 ZK：行、列合法但宫不合法的拉丁方，会被某个宫挑战抓住",
+          any(ch.startswith("box-") for ch in latin_failing), latin_failing)
+
+    random_rng = random.Random(20261221)
+    candidates = [alt, broken, latin, constant_board, tuple(tuple(reversed(row)) for row in zk.SOLUTION)]
+    for _ in range(8):
+        flat_random = [random_rng.randrange(1, 10) for _ in range(81)]
+        candidates.append(tuple(tuple(flat_random[r * 9:(r + 1) * 9]) for r in range(9)))
+    all_pass_implies_solution = True
+    max_passes = 0
+    at_least_one_catches = True
+    for board in candidates:
+        outcome = results_for(board)
+        passed = sum(1 for ok, _why in outcome.values() if ok)
+        matches_clues = all(not clue or board[r][c] == clue
+                            for r, row in enumerate(zk.PUZZLE)
+                            for c, clue in enumerate(row) if clue)
+        is_solution = zk.is_valid_solution(board) and matches_clues
+        all_pass_implies_solution = all_pass_implies_solution and ((passed == 28) == is_solution)
+        at_least_one_catches = at_least_one_catches and (passed < 28)
+        max_passes = max(max_passes, passed)
+    check("数独 ZK：任意错误着色至少有一种挑战会拒绝（抽样棋盘与拉丁方）", at_least_one_catches)
+    check("数独 ZK：同一份承诺 28 种挑战全过 ⇔ 逆 σ 后就是题面的合法解",
+          all_pass_implies_solution)
+    check("数独 ZK：错误着色最多过 27 种挑战，达到 27/28 的声不足上界",
+          max_passes == 27 and max_passes / 28 == zk.soundness_error(1),
+          (max_passes, zk.soundness_error(1)))
+
+    sim_all_ok = True
+    sim_shapes_same = True
+    for challenge in zk.CHALLENGES:
+        sim = zk.simulate_for(zk.PUZZLE, challenge, random.Random(7))
+        ok, why = zk.answer(sim, challenge)
+        sim_all_ok = sim_all_ok and ok and sim.guessed_challenge == challenge
+        opened = {i for i in range(81) if sim.answer.values[i] is not None}
+        sim_shapes_same = sim_shapes_same and (
+            opened == set(zk.revealed_cells(challenge, zk.PUZZLE))
+            and ((sim.answer.sigma is not None) == (challenge == zk.CLUE_CHALLENGE)))
+    check("数独 ZK：模拟器不知道解，也能为 28 种挑战各造出一份能通过该挑战的承诺",
+          sim_all_ok)
+    check("数独 ZK：模拟器打开的格子与是否公布 σ，和诚实者同一挑战的形状一致",
+          sim_shapes_same)
+    rng = random.Random(99)
+    guesses = {zk.simulate(zk.PUZZLE, rng).guessed_challenge for _ in range(1000)}
+    check("数独 ZK：完整模拟器先猜挑战，1000 次覆盖全部 28 种",
+          guesses == set(zk.CHALLENGES), len(guesses))
+    wrong_guess_caught = True
+    for challenge in ("row-0", "clue"):
+        sim = zk.simulate_for(zk.PUZZLE, challenge, random.Random(5))
+        wrong = "clue" if challenge != "clue" else "col-0"
+        ok_wrong, _why_wrong = zk.answer(sim, wrong)
+        wrong_guess_caught = wrong_guess_caught and (ok_wrong is False)
+    check("数独 ZK：模拟器押错挑战会被抓（押单元、押线索各一例）", wrong_guess_caught)
+    sim = zk.simulate_for(zk.PUZZLE, "row-0", random.Random(5))
+    ok_sim, _why_sim = zk.answer(sim, "row-0")
+    ok_sim_again, why_sim_again = zk.answer(sim, "row-1")
+    check("数独 ZK：模拟器的一轮也只能回答一次",
+          ok_sim and ok_sim_again is False and "只能回答一个挑战" in why_sim_again,
+          why_sim_again)
+
+    multi = zk.run_rounds(zk.SOLUTION, zk.PUZZLE, 5, random.Random(2026))
+    check("数独 ZK：多轮驱动接口诚实者 5 轮全过，每轮都给出挑战、结果与原因",
+          len(multi) == 5 and all(ok for _ch, ok, _why in multi)
+          and all(ch in zk.CHALLENGES for ch, _ok, _why in multi)
+          and all(why for _ch, _ok, why in multi)
+          and zk.run_rounds(zk.SOLUTION, zk.PUZZLE, 0) == ())
+    multi_bad = zk.run_rounds(alt, zk.PUZZLE, 100, random.Random(2026))
+    check("数独 ZK：多轮驱动接口里作弊盘面会被抓，不是每轮都能蒙混",
+          len(multi_bad) == 100
+          and any(not ok for _ch, ok, _why in multi_bad)
+          and sum(1 for _ch, ok, _why in multi_bad if ok) < 100)
+    try:
+        zk.run_rounds(zk.SOLUTION, zk.PUZZLE, -1)
+    except ValueError:
+        rejected = True
+    else:
+        rejected = False
+    check("数独 ZK：多轮驱动拒绝负轮数", rejected)
+    check("数独 ZK：声不足：0 轮 1，1 轮 27/28，3 轮 (27/28)^3",
+          zk.cheating_success_probability(0) == 1.0
+          and zk.cheating_success_probability(1) == 27 / 28
+          and zk.cheating_success_probability(3) == (27 / 28) ** 3
+          and zk.cheating_success_probability(2) == zk.soundness_error(2))
+    check("数独 ZK：k 轮声不足 (27/28)^k，随轮数下降",
+          abs(zk.soundness_error(10) - (27 / 28) ** 10) < 1e-12
+          and abs(zk.soundness_error(100) - (27 / 28) ** 100) < 1e-12
+          and zk.soundness_error(5) < zk.soundness_error(4)
+          and abs(zk.soundness_error(1) - zk.soundness_error(0)) > 0.03)
+    try:
+        zk.soundness_error(-1)
+    except ValueError:
+        rejected = True
+    else:
+        rejected = False
+    check("数独 ZK：负轮数的声不足计算被拒绝", rejected)
+    check("数独 ZK：旧的两挑战 API 已删除，不留死代码",
+          not any(hasattr(zk, name) for name in (
+              "challenge_a", "challenge_b", "verify_a", "verify_b",
+              "simulate_a", "simulate_b", "OpeningA", "OpeningB")))
+
 HELP_KEYWORDS = {
     "HELP_INTRO": "CrownYou",
     "HELP_RSA": "RSA",
@@ -2814,6 +3181,7 @@ HELP_KEYWORDS = {
     "HELP_VERTICAL": "纵向排列",
     "HELP_RS": "ReedSolomon",
     "HELP_LATTICE": "格",
+    "HELP_ZERO_KNOWLEDGE": "零知识",
 }
 
 
@@ -2822,7 +3190,7 @@ def test_help_texts():
     check("帮助正文文件存在", os.path.isfile(helptexts.SHARED_PATH), helptexts.SHARED_PATH)
     texts = helptexts.load()
     names = sorted(name for name in dir(texts) if name.startswith("HELP_"))
-    check("帮助正文共 26 段", len(names) == 26, len(names))
+    check("帮助正文共 27 段", len(names) == 27, len(names))
     check("预期的帮助主题都有常量", not (set(HELP_KEYWORDS) - set(names)),
           sorted(set(HELP_KEYWORDS) - set(names)))
     for name in names:
@@ -2842,7 +3210,7 @@ def test_help_index_order():
         print("SKIP  帮助索引顺序：%s" % exc)
         return
     entries = topics()
-    check("帮助主题共 27 个", len(entries) == 27, len(entries))
+    check("帮助主题共 28 个", len(entries) == 28, len(entries))
     keys = [entry.key for entry in entries]
     check("门限签名主题排在 ECC 数字签名之后",
           "tss" in keys and "ecc_sign" in keys
@@ -2854,6 +3222,12 @@ def test_help_index_order():
           and keys.index("lattice") == keys.index("aes") + 1, keys)
     check("格密码主题正文与 HELP_LATTICE 一致",
           entries[keys.index("lattice")].text == helptexts.load().HELP_LATTICE)
+    check("零知识证明主题排在格密码主题之后",
+          "sudoku_zk" in keys and keys.index("sudoku_zk") == keys.index("lattice") + 1,
+          keys)
+    check("零知识证明主题正文与 HELP_ZERO_KNOWLEDGE 一致",
+          entries[keys.index("sudoku_zk")].text
+          == helptexts.load().HELP_ZERO_KNOWLEDGE)
 
 
 def main():
@@ -2924,6 +3298,8 @@ def main():
     test_help_texts()
     print("\n── 帮助索引 ──")
     test_help_index_order()
+    print("\n── 数独零知识证明 ──")
+    test_sudoku_zk()
     print("\n共 %d 项检查，失败 %d 项。" % (COUNT[0], len(FAILS)))
     for item in FAILS:
         print("  - " + item)

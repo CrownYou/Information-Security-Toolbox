@@ -18,12 +18,12 @@ import numpy as np
 from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton, QRadioButton,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QGridLayout, QLabel, QLineEdit, QPushButton,
+    QRadioButton, QVBoxLayout, QWidget,
 )
 
 from app import preferences
-from app.core import aes, ecc, lattice, rsa, threshold
+from app.core import aes, ecc, lattice, rsa, sudoku_zk as zk, threshold
 from app.login import LoginDialog
 from app.nav import iter_features
 from app.pages import ecc_sign as ecc_sign_page
@@ -55,6 +55,7 @@ from app.pages.rsa_pwd import RsaPwdPage
 from app.pages.rsa_sign import RsaSignPage
 from app.pages.rsa_word import RsaWordPage
 from app.pages.stego_zip import StegoZipPage
+from app.pages.sudoku_zk import SudokuZkPage
 from app.pages.tss_file import TssFilePage
 from app.pages.tss_key import TssKeyPage
 from app.pages.tss_sign import TssSignPage
@@ -207,13 +208,16 @@ def main():
     # 两级导航：分类 → 分组 → 功能
     rows = window.sidebar._rows
     all_features = list(iter_features(window.catalog))
-    check("共 8 个分类", len(window.catalog) == 8, len(window.catalog))
-    check("两级目录已是 56 个页面", len(all_features) == 56, len(all_features))
+    check("共 9 个分类", len(window.catalog) == 9, len(window.catalog))
+    check("两级目录已是 57 个页面", len(all_features) == 57, len(all_features))
     category_titles = [category.title for category in window.catalog]
-    check("格密码不再是独立分类", "格密码" not in category_titles, category_titles)
+    check("分类顺序为八个旧分类加独立的零知识证明，格密码仍不是顶级分类",
+          category_titles == ["非对称加密", "对称加密", "哈希与编码", "隐写术", "图像处理",
+                              "纠错与混淆", "同态加密", "零知识证明", "帮助"]
+          and "格密码" not in category_titles, category_titles)
     asymmetric = window.catalog[0]
     asymmetric_groups = [group.title for group in asymmetric.groups]
-    check("非对称加密四组顺序为 RSA、ECC、门限签名、格密码（后量子）",
+    check("非对称加密只剩四组：RSA、ECC、门限签名、格密码（后量子）",
           asymmetric_groups == ["RSA", "ECC", "门限签名", "格密码（后量子）"],
           asymmetric_groups)
     lattice_group = next((group for group in asymmetric.groups
@@ -225,24 +229,47 @@ def main():
               "mldsa_pwd", "lattice_demo"],
           [feature.key for feature in lattice_features])
     check("格密码八条页面都已接上", all(feature.ready for feature in lattice_features))
+    zero_category = next((category for category in window.catalog
+                          if category.title == "零知识证明"), None)
+    zero_groups = list(zero_category.groups) if zero_category else []
+    zero_features = list(zero_groups[0].features) if zero_groups else []
+    check("零知识证明是独立顶级分类，下辖「数独」分组只有数独零知识证明页且页面已接上",
+          zero_category is not None and zero_category is not asymmetric
+          and [group.title for group in zero_groups] == ["数独"]
+          and [feature.key for feature in zero_features] == ["sudoku_zk"]
+          and zero_features[0].title == "数独零知识证明" and zero_features[0].ready,
+          [(group.title, [feature.key for feature in group.features])
+           for group in zero_groups])
+    check("非对称加密下删除了零知识证明分组，不再出现同名分组",
+          "零知识证明" not in asymmetric_groups
+          and not any(group.title == "零知识证明" for group in asymmetric.groups),
+          asymmetric_groups)
+    check("零知识证明分类的侧边栏颜色徽标已同步：专属颜色 #7C3AED、徽标字「证」",
+          zero_category is not None and zero_category.color == "#7C3AED"
+          and zero_category.badge == "证"
+          and len({category.color for category in window.catalog}) == 9
+          and "证" in [label.text() for label in rows[7].block.findChildren(QLabel)],
+          (zero_category.color if zero_category else None,
+           zero_category.badge if zero_category else None))
     check("门限签名介绍不再单独占导航页",
           not any(feature.key in ("intro", "tss_intro") for feature in all_features),
           [feature.key for feature in all_features if "intro" in feature.key])
     check("侧边栏按分类建行", len(rows) == len(window.catalog), len(rows))
     check("每个分类都有分组", all(row.groups for row in rows))
-    check("没有单页成组", all(len(group.features) >= 2
-                             for row in rows for group, _caption, _items in row.groups),
-          [(group.title, len(group.features)) for row in rows
-           for group, _caption, _items in row.groups if len(group.features) < 2])
+    zero_size_groups = [(group.title, len(group.features)) for row in rows
+                        for group, _caption, _items in row.groups
+                        if len(group.features) < 2]
+    check("只有零知识证明分类的「数独」组是单页分组，其余分组仍至少两页",
+          zero_size_groups == [("数独", 1)], zero_size_groups)
     check("分组小标题都已显示", all(caption.isVisible()
                                    for row in rows for _group, caption, _items in row.groups))
-    check("首页迁移进度显示 56 / 56 个页面",
-          any("已迁移 56 / 56 个页面" in label.text()
+    check("首页迁移进度显示 57 / 57 个页面",
+          any("已迁移 57 / 57 个页面" in label.text()
               for label in window._page.findChildren(QLabel)),
           [label.text() for label in window._page.findChildren(QLabel)
            if "已迁移" in label.text()])
-    check("状态栏显示已迁移 56 / 56 个页面",
-          window.count_label.text() == "已迁移 56 / 56 个页面",
+    check("状态栏显示已迁移 57 / 57 个页面",
+          window.count_label.text() == "已迁移 57 / 57 个页面",
           window.count_label.text())
 
     first = rows[0]
@@ -284,6 +311,18 @@ def main():
     check("搜索「格密码」时只展开格密码（后量子）分组",
           lattice_caption.isVisible() and not rsa_caption.isVisible(),
           (lattice_caption.isVisible(), rsa_caption.isVisible()))
+    window.sidebar.search.setText("数独")
+    process(app, 3)
+    sudoku_hits = [button.text() for _feature, button in window.sidebar._buttons
+                   if button.isVisible()]
+    zero_caption = rows[7].groups[0][1]
+    check("搜索「数独」命中 1 条，只展开零知识证明顶级分类并显示「数独」分组标题",
+          sudoku_hits == ["数独零知识证明"] and zero_caption.isVisible()
+          and not lattice_caption.isVisible()
+          and rows[7].children.isVisible() and not rows[0].block.isVisible(),
+          (sudoku_hits, zero_caption.isVisible(), rows[7].children.isVisible()))
+    path, painted = grab(app, window, "nav-zero-knowledge")
+    check("搜索「数独」的零知识证明分类导航截图非空白", painted, path)
     window.sidebar.search.setText("")
     process(app, 3)
     check("清空搜索后分类全部恢复", all(row.block.isVisible() for row in rows))
@@ -2616,7 +2655,7 @@ def main():
     index.show()
     process(app)
     check("帮助索引页能构建", index.topic_list.count() > 0, index.topic_list.count())
-    check("帮助主题共 27 个", len(TOPICS) == 27, len(TOPICS))
+    check("帮助主题共 28 个", len(TOPICS) == 28, len(TOPICS))
     check("帮助索引主题数等于 TOPICS", index.topic_list.count() == len(TOPICS),
           (index.topic_list.count(), len(TOPICS)))
     topic_keys = [topic.key for topic in index.topics]
@@ -2628,6 +2667,10 @@ def main():
     check("格密码主题排在 AES 对称加解密之后",
           "lattice" in topic_keys and "aes" in topic_keys
           and topic_keys.index("lattice") == topic_keys.index("aes") + 1, topic_keys)
+    check("零知识证明主题排在格密码主题之后",
+          "sudoku_zk" in topic_keys
+          and topic_keys.index("sudoku_zk") == topic_keys.index("lattice") + 1,
+          topic_keys)
     check("帮助索引默认选中第一个主题", index.topic_list.currentRow() == 0,
           index.topic_list.currentRow())
     first_text = index.text_view.toPlainText()
@@ -2643,6 +2686,13 @@ def main():
     check("格密码帮助正文能在索引页显示",
           "SVP" in lattice_help and "q/4" in lattice_help and len(lattice_help) > 500,
           len(lattice_help))
+    index.topic_list.setCurrentRow(topic_keys.index("sudoku_zk"))
+    process(app)
+    sudoku_help = index.text_view.toPlainText()
+    check("零知识证明帮助正文能在索引页显示，并已改写成 28 挑战协议",
+          "零知识" in sudoku_help and "承诺" in sudoku_help and "27/28" in sudoku_help
+          and "28 种挑战" in sudoku_help and "模拟器" in sudoku_help
+          and "教学边界" in sudoku_help and len(sudoku_help) > 500, len(sudoku_help))
     before = len(index.visible_topics())
     index.search.setText("RSA")
     process(app)
@@ -2886,6 +2936,707 @@ def main():
               kb_params == module.ZebraParams("0", 11, 31, "100"), kb_params)
         page.close()
 
+    # 数独零知识证明：四步亲手做（洗牌封箱 → 出题 → 开箱 → 验证）、4 道题、28 种挑战、三种身份
+    from PySide6.QtTest import QTest
+    from app.theme import C
+    from app.pages.sudoku_zk import (
+        PROVER_COLOR, VERIFIER_COLOR, VERIFIER_SOFT,
+    )
+    zk_page = SudokuZkPage()
+    zk_page.move(-4200, 0)
+    zk_page.resize(1160, 1000)
+    zk_page.show()
+    process(app, 3)
+
+    check("数独 ZK 页能构建，左右两张卡片并排",
+          isinstance(zk_page.sudoku_grid, QGridLayout)
+          and zk_page.sudoku_card.x() < zk_page.control_card.x()
+          and abs(zk_page.sudoku_card.y() - zk_page.control_card.y()) <= 1,
+          (zk_page.sudoku_card.geometry().getRect(), zk_page.control_card.geometry().getRect()))
+    check("数独 ZK 盘面是 QGridLayout 的 81 个只读小方格",
+          zk_page.sudoku_grid.count() == 81 and len(zk_page.sudoku_cells) == 81
+          and all(isinstance(cell, QLabel) for cell in zk_page.sudoku_cells))
+    check("数独 ZK 初始显示第 1 题、入门、36 个线索",
+          zk_page.puzzle_index == 0 and zk_page.puzzle.number == 1
+          and zk_page.puzzle.clue_count == 36
+          and "第 1 题" in zk_page.puzzle_info_label.text()
+          and "36 个线索" in zk_page.puzzle_info_label.text()
+          and "只有这一个解" in zk_page.sudoku_hint.text(),
+          zk_page.puzzle_info_label.text())
+    check("数独 ZK 第 1 题线索格深色、空格浅色",
+          zk_page.sudoku_cells[4].text() == "4" and zk_page.sudoku_cells[0].text() == "·"
+          and C.text in zk_page.sudoku_cells[4].styleSheet()
+          and C.text_faint in zk_page.sudoku_cells[0].styleSheet(),
+          (zk_page.sudoku_cells[4].text(), zk_page.sudoku_cells[0].text()))
+    check("数独 ZK 用粗边框区分 3×3 宫",
+          "border-left:2px solid" in zk_page.sudoku_cells[0].styleSheet()
+          and "border-left:1px solid" in zk_page.sudoku_cells[1].styleSheet()
+          and "border-top:2px solid" in zk_page.sudoku_cells[27].styleSheet()
+          and "border-top:1px solid" in zk_page.sudoku_cells[9].styleSheet())
+    zk_page.solution_toggle.setChecked(True)
+    process(app)
+    check("数独 ZK「我的解」开关显示第 1 题的完整解，线索不变",
+          zk_page.sudoku_cells[0].text() == "8" and zk_page.sudoku_cells[4].text() == "4"
+          and C.accent in zk_page.sudoku_cells[0].styleSheet()
+          and zk_page.solution_toggle.isChecked())
+    zk_page.solution_toggle.setChecked(False)
+    process(app)
+    check("数独 ZK 取消「我的解」后空格回到浅色占位",
+          zk_page.sudoku_cells[0].text() == "·"
+          and C.text_faint in zk_page.sudoku_cells[0].styleSheet())
+    check("数独 ZK 三种身份选项文字完整",
+          [button.text() for button in zk_page.mode_buttons.values()]
+          == ["诚实证明者", "作弊证明者", "模拟器（先猜一个挑战）"])
+    check("数独 ZK 顶部步骤条初始显示第 1 轮、第 1 步与证明者（紫色）",
+          zk_page.phase == "shuffle"
+          and zk_page.round_step_label.text() == "第 1 轮 · 第 1 步 / 共 4 步"
+          and "证明者" in zk_page.turn_label.text()
+          and PROVER_COLOR in zk_page.turn_label.styleSheet()
+          and [chip["state"] for chip in zk_page.step_chips]
+          == ["current", "todo", "todo", "todo"]
+          and [chip["base_title"] for chip in zk_page.step_chips]
+          == ["1  洗牌与封箱", "2  出题", "3  开箱", "4  验证"]
+          and zk_page.instruction_label.text().startswith("你现在要做什么："),
+          (zk_page.round_step_label.text(), zk_page.turn_label.text()))
+    check("数独 ZK 四步动作按钮齐全，第 1 步只开放「随机洗牌（生成 σ）」",
+          [zk_page.shuffle_button.text(), zk_page.seal_button.text(),
+           zk_page.open_button.text(), zk_page.verify_button.text()]
+          == ["随机洗牌（生成 σ）", "撒盐并封箱（生成 81 个承诺）", "按要求开箱", "验证本轮"]
+          and zk_page.shuffle_button.isEnabled()
+          and not zk_page.seal_button.isEnabled()
+          and not zk_page.open_button.isEnabled()
+          and not zk_page.verify_button.isEnabled())
+    check("数独 ZK 默认诚实证明者，未承诺时抽签控件禁用",
+          zk_page.mode_buttons["honest"].isChecked() and zk_page.new_button.isEnabled()
+          and zk_page.next_puzzle_button.isEnabled()
+          and not zk_page.random_button.isEnabled()
+          and not zk_page.selected_button.isEnabled()
+          and not zk_page.challenge_box.isEnabled()
+          and not zk_page.clue_button.isEnabled()
+          and all(not button.isEnabled() for button in zk_page.unit_mode_buttons.values())
+          and not zk_page.sim_guess_holder.isVisible())
+    check("数独 ZK 挑战下拉框列出全部 28 种：线索核对在前，然后 9 行、9 列、9 宫",
+          zk_page.challenge_box.count() == 28
+          and [zk_page.challenge_box.itemData(i) for i in range(28)] == list(zk.CHALLENGES)
+          and "线索核对" in zk_page.challenge_box.itemText(0)
+          and "第 1 行" in zk_page.challenge_box.itemText(1)
+          and "第 1 宫" in zk_page.challenge_box.itemText(19))
+    check("数独 ZK 承诺区初始是 81 个占位格",
+          len(zk_page.commitment_cells) == 81
+          and all(cell.text() == "--------" for cell in zk_page.commitment_cells))
+    combined = zk_page.explanation_plain
+    required_words = ("承诺", "证明者", "验证者", "28", "随机置换", "模拟器",
+                      "27/28", "(27/28)^k", "加密", "教学边界", "严格零知识",
+                      "隐藏性", "绑定")
+    check("数独 ZK「看懂原理」写清承诺、双方、28 挑战、模拟器、概率、加密区别与边界",
+          all(word in combined for word in required_words),
+          [word for word in required_words if word not in combined])
+    check("数独 ZK「看懂原理」按新的四步交互改写（洗牌、封箱、出题、开箱、验证）",
+          all(word in combined for word in
+              ("随机洗牌（生成 σ）", "撒盐并封箱", "按要求开箱", "验证本轮", "步骤条",
+               "线索核对", "重算 SHA-256", "你现在要做什么")))
+    zk_page.explain_toggle.click()
+    process(app)
+    collapsed = (not zk_page.explanation_holder.isVisible()
+                 and zk_page.explain_toggle.text() == "展开")
+    zk_page.explain_toggle.click()
+    process(app)
+    check("数独 ZK 原理讲解是默认展开的可折叠卡片，点按钮可收起再展开",
+          collapsed and zk_page.explanation_holder.isVisible()
+          and zk_page.explain_toggle.text() == "收起")
+    check("数独 ZK 初始统计为 0 轮、通过 0、被抓 0、声不足 100%",
+          zk_page.rounds_completed == 0 and zk_page.passed_count == 0
+          and zk_page.caught_count == 0
+          and "已完成轮次：0" in zk_page.round_label.text()
+          and "累计通过：0 · 被抓：0" in zk_page.tally_label.text()
+          and "(27/28)^0" in zk_page.soundness_label.text()
+          and "100.000%" in zk_page.soundness_label.text(),
+          (zk_page.round_label.text(), zk_page.soundness_label.text()))
+
+    # 第 1 步：证明者洗牌、撒盐封箱
+    zk_page.shuffle_button.click()
+    process(app)
+    pending_sigma = zk_page.pending_sigma
+    check("数独 ZK 第 1 步：点「随机洗牌（生成 σ）」只生成 σ，1→? 对照表展开",
+          zk_page.phase == "seal" and zk_page.round is None
+          and pending_sigma is not None and sorted(pending_sigma) == list(range(1, 10))
+          and [label.text() for label in zk_page.sigma_table_labels]
+          == ["%d→%d" % (d, pending_sigma[d - 1]) for d in range(1, 10)]
+          and zk_page.sigma_table_holder.isVisible()
+          and zk_page.sigma_toggle.text() == "收起 σ 对照表"
+          and zk_page.shuffle_button.isEnabled() and zk_page.seal_button.isEnabled()
+          and not zk_page.open_button.isEnabled() and not zk_page.verify_button.isEnabled()
+          and "还没有洗牌" not in zk_page.sigma_label.text(),
+          (zk_page.phase, zk_page.sigma_toggle.text()))
+    zk_page.sigma_toggle.click()
+    process(app)
+    collapsed_sigma = not zk_page.sigma_table_holder.isVisible()
+    zk_page.sigma_toggle.click()
+    process(app)
+    check("数独 ZK σ 对照表可以收起再展开，σ 仍是同一个",
+          collapsed_sigma and zk_page.sigma_table_holder.isVisible()
+          and zk_page.pending_sigma == pending_sigma
+          and zk_page.sigma_toggle.text() == "收起 σ 对照表")
+    sigma_shot, sigma_painted = grab(app, zk_page.column, "90-zk-step1-shuffle")
+    check("数独 ZK 第 1 步洗牌后整页截图非空白", sigma_painted, sigma_shot)
+
+    zk_page.seal_button.click()
+    process(app)
+    first_round = zk_page.round
+    first_sigma, first_salts = first_round.sigma, first_round.salts
+    check("数独 ZK 第 1 步「撒盐并封箱」提交 81 个承诺并启用验证者出题控件",
+          first_round is not None and len(first_round.commitments) == 81
+          and first_round.guessed_challenge is None and first_sigma == pending_sigma
+          and zk_page.phase == "challenge"
+          and [chip["state"] for chip in zk_page.step_chips]
+          == ["done", "current", "todo", "todo"]
+          and zk_page.round_step_label.text() == "第 1 轮 · 第 2 步 / 共 4 步"
+          and "验证者" in zk_page.turn_label.text()
+          and VERIFIER_COLOR in zk_page.turn_label.styleSheet()
+          and zk_page.random_button.isEnabled() and zk_page.selected_button.isEnabled()
+          and zk_page.challenge_box.isEnabled() and zk_page.clue_button.isEnabled()
+          and all(button.isEnabled() for button in zk_page.unit_mode_buttons.values())
+          and zk_page.new_button.isEnabled()
+          and not zk_page.shuffle_button.isEnabled()
+          and not zk_page.seal_button.isEnabled()
+          and not zk_page.open_button.isEnabled() and not zk_page.verify_button.isEnabled())
+    check("数独 ZK 承诺格显示哈希前 8 位，悬停提示含完整哈希",
+          all(cell.text() == first_round.commitments[i][:8]
+              for i, cell in enumerate(zk_page.commitment_cells))
+          and first_round.commitments[0] in zk_page.commitment_cells[0].toolTip())
+    check("数独 ZK 每轮的 σ 是排列，81 个盐各不相同且至少 16 字节",
+          first_sigma is not None and sorted(first_sigma) == list(range(1, 10))
+          and len(set(first_salts)) == 81 and all(len(salt) >= 16 for salt in first_salts))
+    check("数独 ZK 第 2 步网格可以点选：手形光标、青色虚线边框，提示整行/整列/整宫",
+          all(cell.cursor().shape() == Qt.CursorShape.PointingHandCursor
+              for cell in zk_page.commitment_cells)
+          and VERIFIER_COLOR in zk_page.commitment_cells[0].styleSheet()
+          and "点这一格" in zk_page.commitment_cells[0].toolTip()
+          and "整行 / 整列 / 整宫" in zk_page.commitment_cells[0].toolTip()
+          and "虚线" in zk_page.commitment_hint.text(),
+          zk_page.commitment_cells[0].toolTip())
+    challenge_shot, challenge_painted = grab(app, zk_page.column, "90-zk-step2-challenge")
+    check("数独 ZK 第 2 步等待验证者出题时整页截图非空白", challenge_painted, challenge_shot)
+
+    # 第 2 步：验证者直接在网格上点一行
+    row_target = 3 * 9 + 2
+    QTest.mouseClick(zk_page.commitment_cells[row_target], Qt.MouseButton.LeftButton)
+    process(app)
+    row_cells = zk.UNITS_BY_KEY["row-3"].cells
+    check("数独 ZK 第 2 步：整行模式下点网格一格会选中第 4 行并高亮 9 格",
+          zk_page.selected_challenge == "row-3" and zk_page.phase == "open"
+          and "第 4 行" in zk_page.selected_challenge_label.text()
+          and zk_page.challenge_box.currentData() == "row-3"
+          and all(VERIFIER_SOFT in zk_page.commitment_cells[i].styleSheet() for i in row_cells)
+          and not any(VERIFIER_SOFT in zk_page.commitment_cells[i].styleSheet()
+                      for i in range(81) if i not in row_cells)
+          and [chip["state"] for chip in zk_page.step_chips]
+          == ["done", "done", "current", "todo"]
+          and zk_page.round_step_label.text() == "第 1 轮 · 第 3 步 / 共 4 步"
+          and PROVER_COLOR in zk_page.turn_label.styleSheet()
+          and "第 4 行" in zk_page.instruction_label.text()
+          and zk_page.round.answered is False
+          and all(len(zk_page.commitment_cells[i].text()) == 8 for i in row_cells)
+          and zk_page.open_button.isEnabled()
+          and not zk_page.random_button.isEnabled(),
+          (zk_page.selected_challenge, zk_page.round_step_label.text()))
+    row_shot, row_painted = grab(app, zk_page.column, "90-zk-step2-select-row")
+    check("数独 ZK 第 2 步点选第 4 行后高亮截图非空白", row_painted, row_shot)
+    locked_challenge = zk_page.selected_challenge
+    zk_page._on_commitment_clicked(0)
+    process(app)
+    check("数独 ZK 出题后网格和出题台锁定：再点别的格子不会改掉已选挑战",
+          zk_page.selected_challenge == locked_challenge == "row-3"
+          and zk_page.phase == "open"
+          and not zk_page.random_button.isEnabled() and not zk_page.clue_button.isEnabled()
+          and all(not button.isEnabled() for button in zk_page.unit_mode_buttons.values()))
+
+    # 第 3 步：证明者按要求开箱，逐格显示重算结果
+    zk_page.open_button.click()
+    process(app)
+    answer_row = first_round.answer
+    evidence = zk_page.evidence_view.toPlainText()
+    ev_lines = evidence.splitlines()
+    first_cell = row_cells[0]
+    expected_first_line = (
+        "第 4 行第 1 列  值 %d  盐 %s…  SHA-256(…) = %s…  ✓ 与已提交一致"
+        % (answer_row.values[first_cell], answer_row.salts[first_cell].hex()[:8],
+           first_round.commitments[first_cell][:8]))
+    check("数独 ZK 第 3 步「按要求开箱」只打开第 4 行的 9 格并逐格显示值、盐、重算哈希与 ✓",
+          first_round.answered and answer_row is not None
+          and answer_row.challenge == "row-3"
+          and zk_page.phase == "verify"
+          and zk_page.evidence_card.isVisible()
+          and len(ev_lines) == 9 and ev_lines[0] == expected_first_line
+          and all("与已提交一致" in line and "✓" in line for line in ev_lines)
+          and all(("值 %d" % answer_row.values[i]) in evidence for i in row_cells)
+          and all(("盐 " + answer_row.salts[i].hex()[:8]) in evidence for i in row_cells)
+          and all(("SHA-256(…) = " + first_round.commitments[i][:8] + "…") in evidence
+                  for i in row_cells),
+          ev_lines[:1])
+    check("数独 ZK 行挑战不公布 σ，界面明确说明只打开 9 格",
+          answer_row.sigma is None and "不公布 σ" in zk_page.sigma_label.text()
+          and "只打开了 9 格" in zk_page.sigma_label.text()
+          and first_round.sigma is None and first_round.values is None
+          and first_round.salts is None and first_round.answered
+          and not zk_page.sigma_table_holder.isVisible()
+          and not zk_page.sigma_toggle.isEnabled(),
+          zk_page.sigma_label.text())
+    check("数独 ZK 开箱后还没点「验证本轮」：统计仍是 0 轮、判定面板还没出现、验证按钮可点",
+          zk_page.rounds_completed == 0
+          and not zk_page.verdict_label.isVisible()
+          and zk_page.verify_button.isEnabled()
+          and zk_page.round_step_label.text() == "第 1 轮 · 第 4 步 / 共 4 步"
+          and "验证者" in zk_page.turn_label.text()
+          and not zk_page.open_button.isEnabled())
+    open_shot, open_painted = grab(app, zk_page.column, "90-zk-step3-open")
+    check("数独 ZK 第 3 步开箱明细截图非空白", open_painted, open_shot)
+
+    # 第 4 步：验证者点「验证本轮」
+    zk_page.verify_button.click()
+    process(app)
+    result_row = zk_page.result_label.text()
+    verdict_row = zk_page.verdict_label.text()
+    check("数独 ZK 第 4 步「验证本轮」展开检查项：哈希重算一致、9 个值互不相同、结论通过",
+          zk_page.phase == "done" and zk_page.verdict_label.isVisible()
+          and "哈希重算一致" in verdict_row and "9 个值互不相同" in verdict_row
+          and "本轮通过" in verdict_row
+          and result_row.startswith("第 4 行：通过")
+          and "9 个承诺都匹配" in result_row and "互不相同" in result_row
+          and [chip["state"] for chip in zk_page.step_chips] == ["done"] * 4
+          and zk_page.round_step_label.text() == "第 1 轮 · 4 步全部完成"
+          and "本轮完成" in zk_page.turn_label.text(), (result_row[:80], verdict_row[:120]))
+    check("数独 ZK 诚实者过「第 4 行」挑战：结果文字和揭示 9 格",
+          sum(len(cell.text()) == 1 for cell in zk_page.commitment_cells) == 9
+          and sum(len(cell.text()) == 8 for cell in zk_page.commitment_cells) == 72
+          and all(zk_page.commitment_cells[i].text() == str(answer_row.values[i])
+                  for i in row_cells)
+          and all(zk_page.commitment_cells[i].text() == first_round.commitments[i][:8]
+                  for i in range(81) if i not in row_cells), result_row)
+    check("数独 ZK 一轮结束提示 σ 和盐已作废、下一轮重新洗牌",
+          "本轮结束" in zk_page.instruction_label.text()
+          and "σ 和 81 个盐已作废" in zk_page.instruction_label.text()
+          and "重新洗牌" in zk_page.instruction_label.text()
+          and zk_page.new_button.text() == "开始下一轮（重新洗牌）"
+          and "本轮已结束" in result_row)
+    check("数独 ZK 第 1 轮后统计为通过 1、声不足 96.429%",
+          zk_page.rounds_completed == 1 and zk_page.passed_count == 1
+          and zk_page.caught_count == 0
+          and "已完成轮次：1" in zk_page.round_label.text()
+          and "累计通过：1 · 被抓：0" in zk_page.tally_label.text()
+          and "(27/28)^1" in zk_page.soundness_label.text()
+          and "96.429%" in zk_page.soundness_label.text(),
+          (zk_page.tally_label.text(), zk_page.soundness_label.text()))
+    verify_shot, verify_painted = grab(app, zk_page.column, "90-zk-step4-verify")
+    check("数独 ZK 第 4 步验证通过后的检查项截图非空白", verify_painted, verify_shot)
+    before_again = zk_page.result_label.text()
+    zk_page._on_commitment_clicked(0)
+    zk_page.open_answer()
+    zk_page.verify_round()
+    process(app)
+    check("数独 ZK 界面不会再回答已结束的一轮",
+          zk_page.round is first_round and zk_page.result_label.text() == before_again
+          and zk_page.rounds_completed == 1)
+
+    # 第 2 轮：线索核对，用右侧「线索核对」按钮出题
+    zk_page.new_button.click()
+    process(app)
+    check("数独 ZK 一轮结束后点「开始下一轮（重新洗牌）」回到第 1 步，承诺清空但统计保留",
+          zk_page.round is None and zk_page.phase == "shuffle"
+          and zk_page.rounds_completed == 1
+          and zk_page.round_step_label.text() == "第 2 轮 · 第 1 步 / 共 4 步"
+          and PROVER_COLOR in zk_page.turn_label.styleSheet()
+          and zk_page.shuffle_button.isEnabled() and not zk_page.seal_button.isEnabled()
+          and all(cell.text() == "--------" for cell in zk_page.commitment_cells)
+          and not zk_page.evidence_card.isVisible()
+          and zk_page.selected_challenge is None)
+    zk_page.shuffle_button.click()
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    second_round = zk_page.round
+    check("数独 ZK 新一轮换新的 σ、新盐和新承诺",
+          second_round is not first_round and second_round.sigma != first_sigma
+          and second_round.salts != first_salts
+          and second_round.commitments != first_round.commitments
+          and all(cell.text() == second_round.commitments[i][:8]
+                  for i, cell in enumerate(zk_page.commitment_cells)))
+    zk_page.clue_button.click()
+    process(app)
+    clue_cells = zk.revealed_cells("clue", zk_page.clues)
+    check("数独 ZK 第 2 步：点右侧「线索核对（打开全部线索格）」选中线索挑战并高亮全部线索格",
+          zk_page.selected_challenge == "clue" and zk_page.phase == "open"
+          and "线索核对" in zk_page.selected_challenge_label.text()
+          and all(VERIFIER_SOFT in zk_page.commitment_cells[i].styleSheet() for i in clue_cells)
+          and sum(1 for cell in zk_page.commitment_cells
+                  if VERIFIER_SOFT in cell.styleSheet()) == len(clue_cells) == 36)
+    zk_page.open_button.click()
+    process(app)
+    answer_clue = second_round.answer
+    evidence_clue = zk_page.evidence_view.toPlainText()
+    clue_lines = evidence_clue.splitlines()
+    clue_bad = []
+    for i in clue_cells:
+        clue_value = zk_page.clues[i]
+        expected_text = "线索 %d → σ(%d) = %d  开出的值 %d  ✓" % (
+            clue_value, clue_value, answer_clue.sigma[clue_value - 1],
+            answer_clue.values[i])
+        if expected_text not in evidence_clue:
+            clue_bad.append(i)
+    check("数独 ZK 第 3 步线索核对：公布 σ 对照表，36 行逐条写「线索 → σ(线索) = 开出的值 ✓」和哈希重算",
+          answer_clue is not None and answer_clue.sigma is not None
+          and len(clue_lines) == 36 and not clue_bad
+          and all("与已提交一致" in line for line in clue_lines)
+          and zk_page.sigma_table_holder.isVisible()
+          and [label.text() for label in zk_page.sigma_table_labels]
+          == ["%d→%d" % (d, answer_clue.sigma[d - 1]) for d in range(1, 10)]
+          and "已公布的 σ：" in zk_page.evidence_sigma_label.text()
+          and "已公布的 σ" in zk_page.sigma_label.text(), clue_bad[:3])
+    zk_page.verify_button.click()
+    process(app)
+    result_clue = zk_page.result_label.text()
+    revealed_clue = [cell.text() for cell in zk_page.commitment_cells]
+    check("数独 ZK 诚实者过「线索核对」：公布 σ、打开 36 个线索格且值等于 σ(线索)",
+          result_clue.startswith("线索核对：通过")
+          and "36 个线索格" in result_clue and "45 格没有打开" in result_clue
+          and second_round.answer.sigma is not None
+          and sum(len(text) == 1 for text in revealed_clue) == 36
+          and sum(len(text) == 8 for text in revealed_clue) == 45
+          and all(second_round.answer.values[i]
+                  == second_round.answer.sigma[zk_page.clues[i] - 1]
+                  for i in range(81) if zk_page.clues[i]),
+          result_clue)
+    check("数独 ZK 线索核对的第 4 步判定列出「哈希重算一致」「线索逐条一致」并给出通过",
+          "哈希重算一致" in zk_page.verdict_label.text()
+          and "线索逐条一致" in zk_page.verdict_label.text()
+          and "本轮通过" in zk_page.verdict_label.text()
+          and "σ 已公布" in zk_page.verdict_label.text())
+    check("数独 ZK 线索核对后列出 σ，统计第 2 轮为通过 2、声不足 92.985%",
+          "已公布的 σ" in zk_page.sigma_label.text()
+          and "1→" in zk_page.sigma_label.text()
+          and zk_page.rounds_completed == 2 and zk_page.passed_count == 2
+          and zk_page.caught_count == 0
+          and "(27/28)^2" in zk_page.soundness_label.text()
+          and "92.985%" in zk_page.soundness_label.text(),
+          (zk_page.sigma_label.text(), zk_page.soundness_label.text()))
+    zk_page.solution_toggle.setChecked(True)
+    process(app)
+    shot_path, shot_painted = grab(app, zk_page.column, "59-zeroknowledge-sudoku-zk")
+    check("数独 ZK 整页截图（新协议、承诺网格与看懂原理）非空白", shot_painted, shot_path)
+
+    # 作弊证明者：同样按四步走，线索核对会逐条抓出对不上的线索格
+    zk_page.mode_buttons["cheater"].click()
+    process(app)
+    check("数独 ZK 切到作弊证明者会作废旧承诺并禁用抽签",
+          zk_page.round is None and zk_page.phase == "shuffle"
+          and not zk_page.random_button.isEnabled()
+          and not zk_page.selected_button.isEnabled()
+          and not zk_page.challenge_box.isEnabled()
+          and not zk_page.clue_button.isEnabled()
+          and "1 和 2 对调" in zk_page.mode_help.text()
+          and all(cell.text() == "--------" for cell in zk_page.commitment_cells))
+    zk_page.shuffle_button.click()
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    cheat_round_1 = zk_page.round
+    cheat_sigma_1, cheat_salts_1 = cheat_round_1.sigma, cheat_round_1.salts
+    zk_page.challenge_box.setCurrentIndex(zk.CHALLENGES.index(zk.CLUE_CHALLENGE))
+    zk_page.selected_button.click()
+    process(app)
+    zk_page.open_button.click()
+    process(app)
+    cheat_evidence = zk_page.evidence_view.toPlainText()
+    cheat_bad_lines = [line for line in cheat_evidence.splitlines() if "✗ 对不上" in line]
+    zk_page.verify_button.click()
+    process(app)
+    cheat_clue = zk_page.result_label.text()
+    check("数独 ZK 作弊者在「线索核对」被线索不一致抓到",
+          cheat_clue.startswith("线索核对：失败") and "与线索不一致" in cheat_clue, cheat_clue)
+    check("数独 ZK 作弊者线索开箱明细逐条标出对不上的线索格，验证后格子标红并说明原因",
+          len(cheat_bad_lines) >= 2 and len(cheat_bad_lines) < 36
+          and "第 " in cheat_bad_lines[0] and "线索" in cheat_bad_lines[0]
+          and "✗ 线索逐条一致" in zk_page.verdict_label.text()
+          and "本轮失败" in zk_page.verdict_label.text()
+          and "验证者指出的问题" in zk_page.verdict_label.text()
+          and any(C.danger_soft in cell.styleSheet()
+                  for cell in zk_page.commitment_cells),
+          cheat_bad_lines[:2])
+    cheat_shot, cheat_painted = grab(app, zk_page.column, "90-zk-cheater-caught")
+    check("数独 ZK 作弊者被线索核对抓住的截图非空白", cheat_painted, cheat_shot)
+    check("数独 ZK 作弊者被抓后统计第 3 轮为通过 2、被抓 1、声不足 89.664%",
+          zk_page.rounds_completed == 3 and zk_page.passed_count == 2
+          and zk_page.caught_count == 1
+          and "(27/28)^3" in zk_page.soundness_label.text()
+          and "89.664%" in zk_page.soundness_label.text(),
+          zk_page.soundness_label.text())
+    zk_page.new_button.click()
+    process(app)
+    zk_page.shuffle_button.click()
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    cheat_round_2 = zk_page.round
+    check("数独 ZK 作弊模式下一轮也换新 σ 和盐",
+          cheat_round_2.sigma != cheat_sigma_1
+          and cheat_round_2.salts != cheat_salts_1
+          and cheat_round_2.commitments != cheat_round_1.commitments)
+    QTest.mouseClick(zk_page.commitment_cells[0], Qt.MouseButton.LeftButton)
+    process(app)
+    check("数独 ZK 作弊者第 2 步也用网格点选出题：整行模式点第 1 行第 1 列选中第 1 行",
+          zk_page.selected_challenge == "row-0" and zk_page.phase == "open")
+    zk_page.open_button.click()
+    process(app)
+    zk_page.verify_button.click()
+    process(app)
+    cheat_unit = zk_page.result_label.text()
+    check("数独 ZK 作弊者提交的另一张合法盘面能过「第 1 行」单元挑战",
+          cheat_unit.startswith("第 1 行：通过") and "互不相同" in cheat_unit, cheat_unit)
+    check("数独 ZK 作弊者过单元后统计第 4 轮为通过 3、被抓 1",
+          zk_page.rounds_completed == 4 and zk_page.passed_count == 3
+          and zk_page.caught_count == 1
+          and "(27/28)^4" in zk_page.soundness_label.text()
+          and "86.462%" in zk_page.soundness_label.text(),
+          zk_page.soundness_label.text())
+
+    # 模拟器：先押一个挑战再封箱，押中才过
+    zk_page.mode_buttons["simulator"].click()
+    process(app)
+    check("数独 ZK 切到模拟器后作废旧承诺并提示它在押挑战",
+          zk_page.round is None and zk_page.phase == "shuffle"
+          and "押一个挑战" in zk_page.mode_help.text()
+          and zk_page.sim_guess_holder.isVisible()
+          and zk_page.sim_guess_box.isEnabled()
+          and not zk_page.shuffle_button.isEnabled()
+          and zk_page.seal_button.isEnabled()
+          and "模拟器不知道答案" in zk_page.instruction_label.text())
+    zk_page.sim_guess_box.setCurrentIndex(zk.CHALLENGES.index("row-0"))
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    sim_round_1 = zk_page.round
+    sim_guess = sim_round_1.guessed_challenge
+    check("数独 ZK 模拟器每轮先押一个挑战，并在界面显示押的是什么",
+          sim_guess in zk.CHALLENGES and sim_guess == "row-0"
+          and "第 1 行" in zk_page.guess_label.text()
+          and (sim_round_1.sigma is None if sim_guess != zk.CLUE_CHALLENGE
+               else sim_round_1.sigma is not None)
+          and zk_page.phase == "challenge"
+          and not zk_page.sim_guess_box.isEnabled()
+          and not zk_page.seal_button.isEnabled())
+    sim_shot, sim_painted = grab(app, zk_page.column, "90-zk-simulator-guess")
+    check("数独 ZK 模拟器押注界面截图非空白", sim_painted, sim_shot)
+    zk_page.challenge_box.setCurrentIndex(zk.CHALLENGES.index(sim_guess))
+    zk_page.selected_button.click()
+    process(app)
+    zk_page.open_button.click()
+    process(app)
+    zk_page.verify_button.click()
+    process(app)
+    sim_pass = zk_page.result_label.text()
+    check("数独 ZK 模拟器押中自己押的挑战时能通过",
+          sim_pass.startswith(zk.challenge_title(sim_guess) + "：通过"), sim_pass)
+    check("数独 ZK 模拟器押中后统计第 5 轮为通过 4、被抓 1",
+          zk_page.rounds_completed == 5 and zk_page.passed_count == 4
+          and zk_page.caught_count == 1)
+    zk_page.new_button.click()
+    process(app)
+    zk_page.sim_guess_box.setCurrentIndex(zk.CHALLENGES.index("row-0"))
+    zk_page.seal_button.click()
+    process(app)
+    sim_round_2 = zk_page.round
+    wrong_challenge = "clue" if sim_round_2.guessed_challenge != "clue" else "row-0"
+    zk_page.challenge_box.setCurrentIndex(zk.CHALLENGES.index(wrong_challenge))
+    zk_page.selected_button.click()
+    process(app)
+    zk_page.open_button.click()
+    process(app)
+    zk_page.verify_button.click()
+    process(app)
+    sim_fail = zk_page.result_label.text()
+    check("数独 ZK 模拟器押错挑战时被决定性拒绝",
+          sim_fail.startswith(zk.challenge_title(wrong_challenge) + "：失败"), sim_fail)
+    check("数独 ZK 模拟器押错的判定逐条展开并指出没有公布 σ",
+          "线索核对必须公布 σ" in sim_fail
+          and "公布 σ" in zk_page.verdict_label.text()
+          and "本轮失败" in zk_page.verdict_label.text()
+          and "哈希重算一致" in zk_page.verdict_label.text())
+    check("数独 ZK 模拟器押错后统计第 6 轮为通过 4、被抓 2、声不足 80.396%",
+          zk_page.rounds_completed == 6 and zk_page.passed_count == 4
+          and zk_page.caught_count == 2
+          and "(27/28)^6" in zk_page.soundness_label.text()
+          and "80.396%" in zk_page.soundness_label.text(),
+          zk_page.soundness_label.text())
+
+    # 诚实者 + 随机抽签：随机只选出挑战，仍要开箱和验证
+    zk_page.mode_buttons["honest"].click()
+    process(app)
+    zk_page.shuffle_button.click()
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    random_round = zk_page.round
+    zk_page.random_button.click()
+    process(app)
+    check("数独 ZK「随机抽一个挑战」按钮会从 28 种里抽 1 种并高亮所选出题",
+          zk_page.selected_challenge in zk.CHALLENGES
+          and zk_page.phase == "open" and not random_round.answered
+          and zk_page.round.answered is False
+          and zk.challenge_title(zk_page.selected_challenge)
+          in zk_page.selected_challenge_label.text()
+          and sum(1 for i in range(81)
+                  if VERIFIER_SOFT in zk_page.commitment_cells[i].styleSheet())
+          == len(zk.revealed_cells(zk_page.selected_challenge, zk_page.clues)))
+    zk_page.open_button.click()
+    process(app)
+    zk_page.verify_button.click()
+    process(app)
+    random_result = zk_page.result_label.text()
+    check("数独 ZK「随机抽一个挑战」选中后开箱验证通过并计入统计",
+          random_round.answered and random_round.challenge in zk.CHALLENGES
+          and random_result.startswith(zk.challenge_title(random_round.challenge) + "：通过")
+          and zk_page.rounds_completed == 7 and zk_page.passed_count == 5
+          and zk_page.caught_count == 2
+          and "(27/28)^7" in zk_page.soundness_label.text()
+          and ("%.3f%%" % (zk.soundness_error(7) * 100)) in zk_page.soundness_label.text(),
+          (random_round.challenge, random_result.splitlines()[0] if random_result else "",
+           zk_page.soundness_label.text()))
+
+    # 第 2 步另外两种点选：整宫、整列
+    zk_page.new_button.click()
+    process(app)
+    zk_page.shuffle_button.click()
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    zk_page.unit_mode_buttons["box"].click()
+    process(app)
+    QTest.mouseClick(zk_page.commitment_cells[4 * 9 + 4], Qt.MouseButton.LeftButton)
+    process(app)
+    box_challenge = "box-%d" % ((4 // 3) * 3 + 4 // 3)
+    box_cells = zk.UNITS_BY_KEY[box_challenge].cells
+    check("数独 ZK 第 2 步：整宫模式下点第 5 行第 5 列会选中第 5 宫并高亮它的 9 格",
+          zk_page.selected_challenge == box_challenge == "box-4"
+          and "第 5 宫" in zk_page.selected_challenge_label.text()
+          and all(VERIFIER_SOFT in zk_page.commitment_cells[i].styleSheet() for i in box_cells)
+          and sum(1 for cell in zk_page.commitment_cells
+                  if VERIFIER_SOFT in cell.styleSheet()) == 9)
+    zk_page.open_button.click()
+    process(app)
+    zk_page.verify_button.click()
+    process(app)
+    check("数独 ZK 诚实者过「第 5 宫」挑战后统计为 8 轮、通过 6",
+          zk_page.result_label.text().startswith("第 5 宫：通过")
+          and zk_page.rounds_completed == 8 and zk_page.passed_count == 6
+          and zk_page.caught_count == 2
+          and "(27/28)^8" in zk_page.soundness_label.text())
+    zk_page.new_button.click()
+    process(app)
+    zk_page.shuffle_button.click()
+    process(app)
+    zk_page.seal_button.click()
+    process(app)
+    zk_page.unit_mode_buttons["col"].click()
+    process(app)
+    QTest.mouseClick(zk_page.commitment_cells[2], Qt.MouseButton.LeftButton)
+    process(app)
+    col_cells = zk.UNITS_BY_KEY["col-2"].cells
+    check("数独 ZK 第 2 步：整列模式下点第 1 行第 3 列会选中第 3 列并高亮它的 9 格",
+          zk_page.selected_challenge == "col-2" and zk_page.phase == "open"
+          and "第 3 列" in zk_page.selected_challenge_label.text()
+          and all(VERIFIER_SOFT in zk_page.commitment_cells[i].styleSheet() for i in col_cells)
+          and sum(1 for cell in zk_page.commitment_cells
+                  if VERIFIER_SOFT in cell.styleSheet()) == 9)
+    zk_page.new_button.click()
+    process(app)
+    check("数独 ZK 第 2 步未验证就作废本轮：回到第 1 步、统计仍是 8 轮",
+          zk_page.round is None and zk_page.phase == "shuffle"
+          and zk_page.rounds_completed == 8 and zk_page.passed_count == 6
+          and zk_page.selected_challenge is None
+          and zk_page.round_step_label.text() == "第 9 轮 · 第 1 步 / 共 4 步"
+          and zk_page.shuffle_button.isEnabled())
+    QTest.mouseClick(zk_page.commitment_cells[0], Qt.MouseButton.LeftButton)
+    process(app)
+    check("数独 ZK 不在第 2 步时点承诺网格不会出题",
+          zk_page.selected_challenge is None and zk_page.phase == "shuffle")
+
+    # 换一道题：题面、四步状态、承诺、统计一起重置
+    zk_page.solution_toggle.setChecked(True)
+    process(app)
+    zk_page.next_puzzle_button.click()
+    process(app)
+    check("数独 ZK「换一道题」切到第 2 题（简单、30 个线索），题面同步更新",
+          zk_page.puzzle_index == 1 and zk_page.puzzle.number == 2
+          and zk_page.puzzle.clue_count == 30
+          and "第 2 题" in zk_page.puzzle_info_label.text()
+          and "30 个线索" in zk_page.puzzle_info_label.text()
+          and zk_page.sudoku_cells[0].text() == "5"
+          and zk_page.sudoku_cells[2].text() == "·"
+          and "30 个线索" in zk_page.sudoku_hint.text(),
+          (zk_page.puzzle_info_label.text(), zk_page.sudoku_cells[0].text()))
+    check("数独 ZK 换题重置所有状态：轮次统计清零、承诺清空、身份回诚实、我的解取消勾选",
+          zk_page.round is None and zk_page.rounds_completed == 0
+          and zk_page.passed_count == 0 and zk_page.caught_count == 0
+          and all(cell.text() == "--------" for cell in zk_page.commitment_cells)
+          and zk_page.mode_buttons["honest"].isChecked()
+          and zk_page._mode == "honest"
+          and not zk_page.solution_toggle.isChecked()
+          and not zk_page.random_button.isEnabled()
+          and not zk_page.selected_button.isEnabled()
+          and not zk_page.challenge_box.isEnabled()
+          and "已换到第 2 题" in zk_page.result_label.text()
+          and "σ 尚未公布" in zk_page.sigma_label.text()
+          and "(27/28)^0" in zk_page.soundness_label.text()
+          and "100.000%" in zk_page.soundness_label.text(),
+          (zk_page.round_label.text(), zk_page.result_label.text()))
+    check("数独 ZK 换题后步骤条回到第 1 轮第 1 步，证据清空，出题台锁定",
+          zk_page.phase == "shuffle"
+          and zk_page.round_step_label.text() == "第 1 轮 · 第 1 步 / 共 4 步"
+          and [chip["state"] for chip in zk_page.step_chips]
+          == ["current", "todo", "todo", "todo"]
+          and PROVER_COLOR in zk_page.turn_label.styleSheet()
+          and zk_page.shuffle_button.isEnabled() and not zk_page.seal_button.isEnabled()
+          and not zk_page.evidence_card.isVisible()
+          and zk_page.selected_challenge is None
+          and not zk_page.sim_guess_holder.isVisible()
+          and zk_page.unit_mode_buttons["row"].isChecked())
+    zk_page.solution_toggle.setChecked(True)
+    process(app)
+    check("数独 ZK 换题后「我的解」显示第 2 题对应的解",
+          all(zk_page.sudoku_cells[i].text() == str(zk.PUZZLES[1].flat_solution[i])
+              for i in range(81)))
+    zk_page.solution_toggle.setChecked(False)
+    process(app)
+    remaining = []
+    all_solutions_ok = True
+    for expected_index in (2, 3, 0):
+        zk_page.next_puzzle_button.click()
+        process(app)
+        state_ok = (zk_page.puzzle_index == expected_index
+                    and zk_page.puzzle.clue_count == zk.PUZZLES[expected_index].clue_count
+                    and ("第 %d 题" % (expected_index + 1)) in zk_page.puzzle_info_label.text()
+                    and ("%d 个线索" % zk.PUZZLES[expected_index].clue_count)
+                    in zk_page.puzzle_info_label.text()
+                    and not zk_page.solution_toggle.isChecked()
+                    and zk_page.phase == "shuffle"
+                    and zk_page.round is None and zk_page.rounds_completed == 0)
+        zk_page.solution_toggle.setChecked(True)
+        process(app)
+        all_solutions_ok = all_solutions_ok and all(
+            zk_page.sudoku_cells[i].text() == str(zk.PUZZLES[expected_index].flat_solution[i])
+            for i in range(81))
+        zk_page.solution_toggle.setChecked(False)
+        process(app)
+        remaining.append((expected_index + 1, zk_page.puzzle.clue_count, state_ok))
+    check("数独 ZK 连续换题按 3、4、1 循环并回到起点，编号与线索数每轮同步",
+          [item[0] for item in remaining] == [3, 4, 1]
+          and all(item[2] for item in remaining)
+          and [item[1] for item in remaining] == [27, 24, 36], remaining)
+    check("数独 ZK 第 3、4、1 题换题后「我的解」分别显示各自唯一解",
+          all_solutions_ok and zk_page.puzzle_index == 0
+          and zk_page.rounds_completed == 0)
+    zk_page.close()
+    process(app)
     # 登录窗口
     dialog = LoginDialog()
     dialog.move(-4200, 0)

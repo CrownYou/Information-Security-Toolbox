@@ -21,7 +21,7 @@ class Feature:
 
 @dataclass(frozen=True)
 class Group:
-    """分类下的小标题，至少放两个功能页，避免出现单页分组。"""
+    """分类下的小标题；同一分类的功能页按业务分组。"""
 
     title: str
     features: tuple = field(default_factory=tuple)
@@ -51,7 +51,7 @@ def _page(module_name, class_name):
 
 
 def build_catalog():
-    blue, teal, purple, pink, amber, green, slate, grey = CATEGORY_COLORS
+    blue, teal, purple, pink, amber, green, slate, violet, grey = CATEGORY_COLORS
     return (
         Category("非对称加密", "钥", blue, (
             Group("RSA", (
@@ -212,6 +212,14 @@ def build_catalog():
                         _page("app.pages.ckks_key", "CkksPwdPage"), keywords="CKKS 密码 私钥"),
                 Feature("ckks_word", "文字同态加密", "密文状态下做运算",
                         _page("app.pages.ckks_word", "CkksWordPage"), keywords="CKKS 计算 加密"),
+            )),
+        )),
+        Category("零知识证明", "证", violet, (
+            Group("数独", (
+                Feature("sudoku_zk", "数独零知识证明",
+                        "28 种挑战、模拟器与概率，理解严格零知识",
+                        _page("app.pages.sudoku_zk", "SudokuZkPage"),
+                        keywords="数独 零知识证明 承诺 挑战 模拟器 ZK 声不足 28 挑战"),
             )),
         )),
         Category("帮助", "?", grey, (

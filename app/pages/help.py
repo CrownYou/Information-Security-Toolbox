@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """帮助主题目录：正文随仓库自带，文本与原 Tkinter 版一致。
 
-HelpTexts.py 提供 26 段菜单介绍；门限签名介绍原本是独立导航页，正文在
-system_resource/MyThresholdSignature.py 的 INTRO_TEXT 里，这里作为第 26 个主题登记；
-格密码介绍是第 27 个主题。
+HelpTexts.py 提供 27 段介绍；门限签名介绍原本是独立导航页，正文在
+system_resource/MyThresholdSignature.py 的 INTRO_TEXT 里，这里也登记为一个主题；
+格密码与数独零知识证明各占一段。
 """
 from PySide6.QtWidgets import QPlainTextEdit
 
@@ -26,6 +26,7 @@ TOPICS = {
     "shamir": ("Shamir 秘密分享", HELP.HELP_SHAMIR),
     "aes": ("AES 对称加解密", HELP.HELP_AES),
     "lattice": ("格密码与 LWE", HELP.HELP_LATTICE),
+    "sudoku_zk": ("数独零知识证明", HELP.HELP_ZERO_KNOWLEDGE),
     "ckks": ("CKKS 同态加密", HELP.HELP_CKKS),
     "hash": ("哈希算法", HELP.HELP_HASH),
     "video_logo": ("视频 Logo 振动法", HELP.HELP_VIDEO_LOGO),

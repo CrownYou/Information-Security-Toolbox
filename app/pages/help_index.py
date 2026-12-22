@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
     QSplitter, QVBoxLayout, QWidget,
 )
 
@@ -23,7 +23,8 @@ TOPIC_ORDER = (
     "video_logo", "nearest", "hide_zip", "zero_width", "qr_confuse",
     "invisible_qr", "two_faces", "brightness", "fourier",
     "hsv", "base64", "fancy", "anti", "vertical", "rs",
-    "rsa", "sign", "ecc", "ecc_sign", "tss", "dh", "shamir", "aes", "lattice", "ckks",
+    "rsa", "sign", "ecc", "ecc_sign", "tss", "dh", "shamir", "aes", "lattice",
+    "sudoku_zk", "ckks",
     "hash",
 )
 
@@ -95,6 +96,13 @@ class HelpIndexPage(PageBase):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACE["sm"])
         layout.addLayout(bar)
+        video_label = QLabel(
+            '配套视频讲解（B 站）：<a href="https://www.bilibili.com/video/BV1UnCRzbEYg/">'
+            '9 分钟看懂后量子密码的地基：格密码</a>')
+        video_label.setOpenExternalLinks(True)
+        video_label.setTextFormat(Qt.TextFormat.RichText)
+        video_label.setObjectName("Muted")
+        layout.addWidget(video_label)
         layout.addWidget(split, 1)
 
         self.add_widget(holder)
